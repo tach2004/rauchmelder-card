@@ -1,0 +1,10 @@
+views:
+  - title: Rauchmelder
+    path: rauchmelder
+    type: panel
+    icon: mdi:smoke-detector
+    cards:
+      - type: custom:rauchmelder-card
+        title: Rauchmelder-Zentrale
+        controls: false
+        devices: []

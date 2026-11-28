@@ -1,0 +1,16 @@
+node_modules/
+.env*
+*.local.*
+private/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.svg
+*.zip
+*.bundle
+*.log
+*.map
+playwright-report/
+test-results/
