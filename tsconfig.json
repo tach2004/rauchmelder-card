@@ -1,0 +1,1 @@
+{"compilerOptions":{"target":"ES2022","module":"none","strict":true,"outFile":"dist/rauchmelder-card.js","removeComments":false,"sourceMap":false,"noEmitOnError":true,"lib":["ES2022","DOM","DOM.Iterable"]},"files":["src/model.ts","src/ui.ts","src/styles.ts","src/editor.ts","src/card.ts"]}

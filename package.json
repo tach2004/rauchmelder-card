@@ -1,0 +1,10 @@
+{
+  "name": "rauchmelder-card",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "scripts": {"check": "tsc --noEmit", "build": "tsc", "test": "node --test tests/*.test.mjs", "privacy": "node scripts/privacy.mjs"},
+  "devDependencies": {"typescript": "5.9.3"}
+}

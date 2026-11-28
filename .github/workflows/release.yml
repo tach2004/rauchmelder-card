@@ -1,0 +1,57 @@
+name: Release card
+# Manual release of an explicitly reviewed main commit; no publishing on PRs.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-card
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PUBLIC_GIT_NAME: ${{ github.repository_owner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: node scripts/privacy.mjs --history --staged
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm run build
+      - run: git diff --exit-code -- dist
+      - run: npm test
+      - run: node scripts/browser-test.mjs
+      - run: npm audit --audit-level=low
+  publish:
+    needs: validate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Publish only verified committed distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(jq -er '.version' package.json)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -s dist/rauchmelder-card.js
+          gh release create "v$VERSION" dist/rauchmelder-card.js --target "$GITHUB_SHA" --title "v$VERSION" --notes "Geprüfte Version der Rauchmelder Card."
