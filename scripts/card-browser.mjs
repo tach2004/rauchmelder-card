@@ -290,9 +290,13 @@ async function testManualOptions(page) {
       const immediate=root.querySelector('.summary').dataset.status;
       const receipt=root.querySelector('.detail .request-note').textContent;
       const command=hass.calls[0];
-      return {prompt,count:hass.calls.length,command,immediate,receipt};
+      const selector=hass.states[entities.alarm];
+      return {prompt,count:hass.calls.length,command,immediate,receipt,
+        selectState:selector.state,options:selector.attributes.options};
     },option);
     assert.equal(outcome.count,1);
+    assert.equal(outcome.selectState,'unknown');
+    assert.deepEqual(outcome.options,['stop','pre_alarm','fire','burglar']);
     assert.match(outcome.prompt,/Ansteuern:/);
     assert.equal(outcome.command.data.option,option==='self_test' ? undefined : option);
     assert.equal(outcome.command.service,option==='self_test' ? 'turn_on' : 'select_option');
@@ -300,6 +304,20 @@ async function testManualOptions(page) {
     assert.equal(outcome.immediate,option==='stop' ? 'burglar' : 'ok','command receipt does not mutate reported state');
     if (option==='fire') assert.match(outcome.prompt,/Manueller Test/);
   }
+  await mount(page,2,{controls:true});
+  const options=['pre_alarm','fire','burglar','stop'];
+  const all=await page.evaluate(async options=>{
+    const {card,hass,config}=window.demo.current;
+    window.confirm=()=>true;
+    for (const option of options) {
+      card.shadowRoot.querySelector('.alarm [data-action='+option+']').click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+    }
+    return {calls:hass.calls,ids:config.devices.map(device=>device.entities.alarm)};
+  },options);
+  assert.deepEqual(all.calls,options.flatMap(option=>all.ids.map(entity_id=>({
+    domain:'select',service:'select_option',data:{entity_id,option}
+  }))));
   await mount(page,4,{controls:true});
   const group=await page.evaluate(async()=>{
     const {card,hass,config}=window.demo.current;
@@ -328,6 +346,71 @@ async function testManualOptions(page) {
   assert.match(group.message,/Übermittelt \(1\)/);
   assert.match(group.message,/Fehlgeschlagen \(1\)/);
   assert.match(group.message,/Übersprungen \(2\)/);
+}
+
+async function testCommandEntityLifecycle(page) {
+  await mount(page,1,{controls:true});
+  const result=await page.evaluate(async()=>{
+    const {card,hass,config}=window.demo.current;
+    const root=card.shadowRoot;
+    const {alarm,siren_state}=config.devices[0].entities;
+    const selector=hass.states[alarm];
+    const report=hass.states[siren_state];
+    root.querySelector('.details-open').click();
+    const details=root.querySelector('dialog[open]');
+    const label=[...details.querySelectorAll('.extra-row')].find(row=>row.textContent.includes('Alarmsteuerung'));
+    const detailsLabel=label?.textContent;
+    details.close();
+    window.confirm=()=>true;
+    root.querySelector('.single-open').click();
+    const fire=root.querySelector('.single-actions [data-action=fire]');
+    const status=()=>root.querySelector('.summary').dataset.status;
+    const publish=()=>{card.hass=hass;};
+    const traces=[];
+    const collect=()=>traces.push({
+      status:status(), online:root.querySelector('[data-summary=online]').textContent,
+      calls:hass.calls.length, fireAllowed:!fire.disabled
+    });
+    const click=async()=>{
+      fire.click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+      collect();
+    };
+
+    await click();
+    selector.state='fire';
+    publish();
+    collect();
+    report.state='fire';
+    publish();
+    collect();
+    selector.state='unknown';
+    publish();
+    collect();
+    const feedback=root.querySelector('dialog[open] .message').textContent;
+    const sirenLabel=root.querySelector('.siren-state').textContent;
+    const stopAllowed=!root.querySelector('.single-actions [data-action=stop]').disabled;
+    report.state='clear';
+    publish();
+    collect();
+    await click();
+    return {detailsLabel,traces,feedback,sirenLabel,stopAllowed,alarm,calls:hass.calls};
+  });
+  assert.match(result.detailsLabel,/Alarmsteuerung.*Befehlsentität/);
+  assert.deepEqual(result.traces,[
+    {status:'ok',online:'1 / 1',calls:1,fireAllowed:true},
+    {status:'ok',online:'1 / 1',calls:1,fireAllowed:true},
+    {status:'fire',online:'1 / 1',calls:1,fireAllowed:false},
+    {status:'fire',online:'1 / 1',calls:1,fireAllowed:false},
+    {status:'ok',online:'1 / 1',calls:1,fireAllowed:true},
+    {status:'ok',online:'1 / 1',calls:2,fireAllowed:true}
+  ]);
+  assert.match(result.feedback,/Übermittelt \(1\)[\s\S]*Fehlgeschlagen \(0\)/);
+  assert.match(result.sirenLabel,/Feueralarm/);
+  assert.ok(result.stopAllowed);
+  assert.deepEqual(result.calls,Array(2).fill({
+    domain:'select',service:'select_option',data:{entity_id:result.alarm,option:'fire'}
+  }));
 }
 
 async function testRegistryDuplicatesAndPanel(page) {
@@ -820,6 +903,7 @@ export async function testCard(page) {
   await testStates(page);
   await testActions(page);
   await testManualOptions(page);
+  await testCommandEntityLifecycle(page);
   await testRegistryDuplicatesAndPanel(page);
   await testEditorDuplicateChoice(page);
   await testVisualPreview(page);

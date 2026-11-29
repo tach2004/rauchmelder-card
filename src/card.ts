@@ -341,7 +341,10 @@ namespace Rauchmelder {
       for (const f of ['smoke', 'alarm', 'sensitivity', 'heartbeat', 'pre_alarm', 'self_test'] as Field[]) {
         const safeDetails = f !== 'alarm' && f !== 'self_test';
         const row = safeDetails ? button('', () => { dialog.close(); this.more(source().entities[f]); }, 'extra-row') : el('div', 'extra-row');
-        row.append(el('span', '', fields[f]), this.text('strong', '', () => this.value(source(), f)));
+        const value = f === 'alarm'
+          ? () => source().entities.alarm ? 'Befehlsentität' : 'Nicht zugeordnet'
+          : () => this.value(source(), f);
+        row.append(el('span', '', fields[f]), this.text('strong', '', value));
         if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
         extra.append(row);
       }

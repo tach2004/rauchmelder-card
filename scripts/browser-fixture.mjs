@@ -24,7 +24,7 @@ function fixture(count = 4) {
     const reported = new Date(Date.now() - 60000 * (8 + index)).toISOString();
     const profile = {
       smoke: ['binary_sensor', 'off', {device_class: 'smoke'}],
-      alarm: ['select', 'stop', {options: ['stop', 'pre_alarm', 'fire', 'burglar']}],
+      alarm: ['select', 'unknown', {options: ['stop', 'pre_alarm', 'fire', 'burglar']}],
       sensitivity: ['select', 'medium', {options: ['low', 'medium', 'high']}],
       aqi: ['sensor', String(16 + index), {device_class: 'aqi'}],
       battery: ['sensor', String(97 - index * 3), {unit_of_measurement: '%', device_class: 'battery'}],

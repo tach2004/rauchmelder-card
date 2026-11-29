@@ -527,10 +527,13 @@ namespace Rauchmelder {
     if (reachability(h,d,{...c,max_age_minutes:0},now) === 'offline' || state?.state === 'unavailable') {
       return { reason: 'offline' };
     }
-    if (reachability(h,d,c,now) !== 'online' || smoke?.state !== 'off' || !known(siren) || !known(state)) {
+    if (reachability(h,d,c,now) !== 'online' || smoke?.state !== 'off' || !known(siren) || !state ||
+        (action === 'self_test' && !known(state))) {
       return { reason: 'unknown' };
     }
-    if (action !== 'self_test' && (!Array.isArray(state.attributes.options) || !state.attributes.options.includes(action))) {
+    // The alarm select publishes command options and normally reports unknown.
+    const options = state.attributes.options;
+    if (action !== 'self_test' && (!Array.isArray(options) || !options.includes(action))) {
       return { reason: 'unsupported' };
     }
 

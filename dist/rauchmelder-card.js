@@ -581,10 +581,13 @@ var Rauchmelder;
         if (reachability(h, d, { ...c, max_age_minutes: 0 }, now) === 'offline' || state?.state === 'unavailable') {
             return { reason: 'offline' };
         }
-        if (reachability(h, d, c, now) !== 'online' || smoke?.state !== 'off' || !Rauchmelder.known(siren) || !Rauchmelder.known(state)) {
+        if (reachability(h, d, c, now) !== 'online' || smoke?.state !== 'off' || !Rauchmelder.known(siren) || !state ||
+            (action === 'self_test' && !Rauchmelder.known(state))) {
             return { reason: 'unknown' };
         }
-        if (action !== 'self_test' && (!Array.isArray(state.attributes.options) || !state.attributes.options.includes(action))) {
+        // The alarm select publishes command options and normally reports unknown.
+        const options = state.attributes.options;
+        if (action !== 'self_test' && (!Array.isArray(options) || !options.includes(action))) {
             return { reason: 'unsupported' };
         }
         if (action === siren.state || (action === 'self_test' && state.state === 'on'))
@@ -2036,7 +2039,10 @@ var Rauchmelder;
             for (const f of ['smoke', 'alarm', 'sensitivity', 'heartbeat', 'pre_alarm', 'self_test']) {
                 const safeDetails = f !== 'alarm' && f !== 'self_test';
                 const row = safeDetails ? Rauchmelder.button('', () => { dialog.close(); this.more(source().entities[f]); }, 'extra-row') : Rauchmelder.el('div', 'extra-row');
-                row.append(Rauchmelder.el('span', '', Rauchmelder.fields[f]), this.text('strong', '', () => this.value(source(), f)));
+                const value = f === 'alarm'
+                    ? () => source().entities.alarm ? 'Befehlsentität' : 'Nicht zugeordnet'
+                    : () => this.value(source(), f);
+                row.append(Rauchmelder.el('span', '', Rauchmelder.fields[f]), this.text('strong', '', value));
                 if (row instanceof HTMLButtonElement)
                     this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
                 extra.append(row);

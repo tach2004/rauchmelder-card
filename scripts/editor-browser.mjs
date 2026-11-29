@@ -26,13 +26,14 @@ function mountEditor() {
       unique_id: deviceId + '_' + field, translation_key: field,
       original_name: field
     };
-    hass.states[id] = { entity_id: id, state: 'off', attributes: { friendly_name: id, ...attributes } };
+    hass.states[id] = { entity_id: id, state: field === 'alarm' ? 'unknown' : 'off', attributes: { friendly_name: id, ...attributes } };
   };
   device('demo-reg-full', 'Demo vollständiges Gerät');
   device('demo-reg-partial', 'Demo Teilprofil');
   for (const [domain, fields] of Object.entries(builtIn)) {
     for (const field of fields) {
-      const attrs = field === 'smoke' ? { device_class: 'smoke' } : {};
+      const attrs = field === 'smoke' ? { device_class: 'smoke' }
+        : field === 'alarm' ? { options: ['stop', 'fire', 'pre_alarm', 'burglar'] } : {};
       const full = field === 'temperature' ? 'sensor.demo_renamed_reading' : domain + '.demo_full_' + field;
       entity('demo-reg-full', full, field, attrs);
       if (field !== 'eco2') entity('demo-reg-partial', domain + '.demo_partial_' + field, field, attrs);
