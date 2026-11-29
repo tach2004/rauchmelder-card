@@ -1,125 +1,317 @@
-/** MIT licensed. No network access outside Home Assistant. */
+/** MIT licensed. All entity and registry lookups are local to Home Assistant. */
 namespace Rauchmelder {
   export const fields = {
-    smoke:'Rauch erkannt', alarm:'Alarmsteuerung', sensitivity:'Empfindlichkeit', aqi:'Luftqualitätsindex',
-    battery:'Batterie', eco2:'eCO₂', humidity:'Luftfeuchtigkeit', illuminance:'Helligkeit',
-    last_seen:'Zuletzt gesehen', linkquality:'Verbindungsqualität', siren_state:'Sirenenstatus',
-    temperature:'Temperatur', heartbeat:'LED-Heartbeat', pre_alarm:'Voralarmfunktion', self_test:'Selbsttest'
+    smoke: 'Rauch erkannt', alarm: 'Alarmsteuerung', sensitivity: 'Empfindlichkeit', aqi: 'Luftqualitätsindex',
+    battery: 'Batterie', eco2: 'eCO₂', humidity: 'Luftfeuchtigkeit', illuminance: 'Helligkeit',
+    last_seen: 'Zuletzt gesehen', linkquality: 'Verbindungsqualität', siren_state: 'Sirenenstatus',
+    temperature: 'Temperatur', heartbeat: 'LED-Heartbeat', pre_alarm: 'Voralarmfunktion', self_test: 'Selbsttest'
   } as const;
   export type Field = keyof typeof fields;
-  export type State = {state:string; attributes:Record<string,unknown>; last_updated?:string};
-  export type Hass = {states:Record<string,State>; entities?:Record<string,{device_id?:string;entity_id?:string}>;
-    devices?:Record<string,{name?:string;name_by_user?:string}>; callService(domain:string,service:string,data:Record<string,unknown>):Promise<unknown>};
-  export type Device = {id:string; name:string; x:number; y:number; mobile_x?:number; mobile_y?:number; entities:Partial<Record<Field,string>>; availability?:string};
-  export type Config = {type:string; title:string; house_image:string; devices:Device[]; controls:boolean; animations:boolean; battery_warning:number; max_age_minutes:number; alarm_panel?:string};
+  const profileFields = Object.keys(fields) as Field[];
+  export type State = {state: string; attributes: Record<string, unknown>; last_updated?: string; last_reported?: string};
+  export type RegistryEntry = {
+    device_id?: string | null; entity_id?: string; name?: string | null; original_name?: string | null;
+    unique_id?: string; device_class?: string | null; original_device_class?: string | null;
+    translation_key?: string | null; platform?: string; disabled_by?: string | null;
+  };
+  export type Hass = {
+    states: Record<string, State>; entities?: Record<string, RegistryEntry>;
+    devices?: Record<string, {id?:string; name?:string | null; name_by_user?:string | null}>;
+    connected?: boolean; connection?: {connected?: boolean}; user?: {is_admin?:boolean};
+    callWS?<T>(request: Record<string, unknown>): Promise<T>;
+    callService(domain:string, service:string, data:Record<string, unknown>): Promise<unknown>;
+  };
+  export type Position = { x:number; y:number; mobile_x?:number; mobile_y?:number };
+  export type Room = Position & { id:string; name:string; device_id?:string };
+  export type Device = Position & {
+    id:string; name:string; entities: Partial<Record<Field,string>>; availability?:string;
+    registry_id?:string; group_enabled?:boolean;
+  };
+  export type Config = {
+    type:string; title:string; house_image:string; devices:Device[]; rooms:Room[];
+    controls:boolean; animations:boolean; battery_warning:number; max_age_minutes:number;
+    alarm_panel?:string; panel_controls:boolean;
+    desktop_width:number; desktop_font:number; desktop_tile_width:number;
+    mobile_font:number; mobile_columns:1|2; mobile_compact:boolean;
+  };
   export type Status = 'fire'|'pre'|'burglar'|'test'|'offline'|'unknown'|'battery'|'ok';
   export const info:Record<Status,{label:string;color:string;rank:number}> = {
     fire:{label:'Rauchalarm',color:'#ff505b',rank:8}, pre:{label:'Voralarm',color:'#ffad42',rank:7},
     burglar:{label:'Einbruchalarm',color:'#bf86ff',rank:6}, test:{label:'Selbsttest',color:'#55c6ff',rank:3},
     offline:{label:'Nicht erreichbar',color:'#a2a9b0',rank:5}, unknown:{label:'Status unbekannt',color:'#a2a9b0',rank:4},
-    battery:{label:'Batteriewarnung',color:'#f3d45d',rank:2}, ok:{label:'Kein Rauch',color:'#5bf58b',rank:1}
+    battery:{label:'Batteriewarnung',color:'#f3d45d',rank:2}, ok:{label:'Kein Rauch gemeldet',color:'#5bf58b',rank:1}
   };
-  export const domain=(f:Field)=> f==='smoke'?'binary_sensor':f==='alarm'||f==='sensitivity'?'select':['heartbeat','pre_alarm','self_test'].includes(f)?'switch':'sensor';
-  export function entityId(s:unknown, d?:string):s is string {return typeof s==='string'&&/^[a-z_]+\.[a-z0-9_]+$/.test(s)&&(!d||s.startsWith(d+'.'));}
-  export function localImage(s:unknown):string {return typeof s==='string'&&/^\/(?:local|api\/image\/serve)\/[A-Za-z0-9_./-]+$/.test(s)&&!s.includes('..')&&!s.includes('//')?s:'';}
-  function bounded(n:unknown,min:number,max:number,def:number){return typeof n==='number'&&Number.isFinite(n)?Math.min(max,Math.max(min,n)):def;}
-  export function normalize(raw:Partial<Config>):Config {
-    const devices:Device[]=[]; const used=new Set<string>();
-    for(const item of Array.isArray(raw.devices)?raw.devices:[]){
-      if(!item||typeof item!=='object')continue;
-      const id=typeof item.id==='string'&&item.id?item.id:`device-${devices.length+1}`;
-      if(used.has(id))throw new Error('Geräte-ID doppelt vergeben.'); used.add(id);
-      const entities:Device['entities']={};
-      for(const f of Object.keys(fields) as Field[]){const v=item.entities?.[f];if(entityId(v,domain(f)))entities[f]=v;}
-      devices.push({id,name:typeof item.name==='string'&&item.name.trim()?item.name:'Rauchmelder',x:bounded(item.x,0,100,50),y:bounded(item.y,0,100,50),
-        mobile_x:bounded(item.mobile_x,0,100,bounded(item.x,0,100,50)),mobile_y:bounded(item.mobile_y,0,100,bounded(item.y,0,100,50)),entities,
-        ...(entityId(item.availability,'binary_sensor')?{availability:item.availability}:{})});
-    }
-    return {type:'custom:rauchmelder-card',title:typeof raw.title==='string'?raw.title:'Rauchmelder-Zentrale',house_image:localImage(raw.house_image),devices,controls:raw.controls===true,animations:raw.animations!==false,
-      battery_warning:bounded(raw.battery_warning,0,100,20),max_age_minutes:bounded(raw.max_age_minutes,0,10080,1500),...(entityId(raw.alarm_panel,'alarm_control_panel')?{alarm_panel:raw.alarm_panel}:{})};
+  export const domain = (field:Field) => field === 'smoke' ? 'binary_sensor'
+    : ['alarm','sensitivity'].includes(field) ? 'select'
+    : ['heartbeat','pre_alarm','self_test'].includes(field) ? 'switch' : 'sensor';
+  export function entityId(value: unknown, expectedDomain?: string): value is string {
+    return typeof value === 'string' && /^[a-z_]+\.[a-z0-9_]+$/.test(value) &&
+      (!expectedDomain || value.startsWith(expectedDomain + '.'));
   }
-  export const get=(h:Hass|undefined,d:Device,f:Field)=>h?.states[d.entities[f]||''];
-  export const known=(s:State|undefined):s is State=>!!s&&!['unknown','unavailable',''].includes(s.state);
+  export function localImage(value:unknown):string {
+    return typeof value==='string' && /^\/(?:local|api\/image\/serve)\/[A-Za-z0-9_./-]+$/.test(value) &&
+      !value.includes('..') && !value.includes('//') ? value : '';
+  }
+  function bounded(n:unknown,min:number,max:number,fallback:number) {
+    return typeof n==='number' && Number.isFinite(n) ? Math.min(max,Math.max(min,n)) : fallback;
+  }
+  function position(item:Partial<Position>):Position {
+    const x = bounded(item.x,0,100,50), y = bounded(item.y,0,100,50);
+    return {x,y,mobile_x:bounded(item.mobile_x,0,100,x),mobile_y:bounded(item.mobile_y,0,100,y)};
+  }
+  function stableId(value: unknown, prefix: string, used: Set<string>, reserved: Set<string>, index:number) {
+    let id = value;
+    if (typeof id !== 'string' || !id) {
+      while (used.has(prefix+index) || reserved.has(prefix+index)) index++;
+      id = prefix+index;
+    }
+    const result = String(id);
+    if (used.has(result)) throw new Error('ID doppelt vergeben.');
+    used.add(result);
+    return result;
+  }
+  export function normalize(raw:Partial<Config>):Config {
+    const items = (Array.isArray(raw.devices) ? raw.devices : []).filter(item=>item && typeof item==='object');
+    const used = new Set<string>(), reserved = new Set(items.map(item=>item.id));
+    const devices = items.map((item,index):Device => {
+      const entities:Device['entities'] = {};
+      for (const key of profileFields) {
+        const entity = item.entities?.[key];
+        if (entityId(entity,domain(key))) entities[key] = entity;
+      }
+      return {
+        id:stableId(item.id,'device-',used,reserved,index+1),
+        name:typeof item.name==='string' && item.name.trim() ? item.name : 'Rauchmelder',
+        ...position(item), entities, group_enabled:item.group_enabled!==false,
+        ...(typeof item.registry_id==='string' && item.registry_id ? {registry_id:item.registry_id} : {}),
+        ...(entityId(item.availability,'binary_sensor') ? {availability:item.availability} : {})
+      };
+    });
+    const labels = (Array.isArray(raw.rooms) ? raw.rooms : []).filter(item=>item && typeof item==='object');
+    const roomIds = new Set<string>(), reservedRooms = new Set(labels.map(item=>item.id));
+    const rooms = labels.map((item,index):Room=>({
+      id:stableId(item.id,'room-',roomIds,reservedRooms,index+1),
+      name:typeof item.name==='string' && item.name.trim() ? item.name : 'Raum', ...position(item),
+      ...(item.device_id && used.has(item.device_id) ? {device_id:item.device_id} : {})
+    }));
+    return {
+      type:'custom:rauchmelder-card', title:typeof raw.title==='string' ? raw.title : 'Rauchmelder-Zentrale',
+      house_image:localImage(raw.house_image), devices, rooms, controls:raw.controls===true,
+      animations:raw.animations!==false, battery_warning:bounded(raw.battery_warning,0,100,20),
+      max_age_minutes:bounded(raw.max_age_minutes,0,10080,1500), panel_controls:raw.panel_controls===true,
+      desktop_width:bounded(raw.desktop_width,900,3200,1400), desktop_font:bounded(raw.desktop_font,80,150,100),
+      desktop_tile_width:bounded(raw.desktop_tile_width,160,320,205), mobile_font:bounded(raw.mobile_font,80,150,100),
+      mobile_columns:raw.mobile_columns===2 ? 2 : 1, mobile_compact:raw.mobile_compact===true,
+      ...(entityId(raw.alarm_panel,'alarm_control_panel') ? {alarm_panel:raw.alarm_panel} : {})
+    };
+  }
+  export const get = (h:Hass|undefined,d:Device,f:Field)=>h?.states[d.entities[f] || ''];
+  export const known = (s:State|undefined):s is State=>!!s && typeof s.state==='string' &&
+    !!s.state.trim() && !['unknown','unavailable'].includes(s.state);
   function batteryLevel(state: State | undefined): number | undefined {
-    if (!known(state) || !state.state.trim()) return;
+    if (!known(state)) return;
+    const unit = state.attributes.unit_of_measurement;
+    if (unit && unit !== '%') return;
     const level = Number(state.state);
     if (Number.isFinite(level) && level >= 0 && level <= 100) return level;
   }
-  export function status(h:Hass|undefined,d:Device,c:Config,now=Date.now()):Status {
-    const smoke=get(h,d,'smoke'), siren=get(h,d,'siren_state');const mode=siren?.state;
-    // Report an existing alarm even if the connection subsequently becomes unavailable.
-    if(smoke?.state==='on'||mode==='fire')return 'fire';
-    if(mode==='pre_alarm')return 'pre'; if(mode==='burglar')return 'burglar';
-    const available=d.availability?h?.states[d.availability]:undefined;
-    if(smoke?.state==='unavailable'||siren?.state==='unavailable'||available?.state==='off'||available?.state==='unavailable')return 'offline';
-    if(d.availability&&available?.state!=='on')return 'unknown';
-    const seen=get(h,d,'last_seen');
-    if(d.entities.last_seen&&c.max_age_minutes>0){
-      const time=known(seen)?Date.parse(seen.state):NaN;
-      if(!Number.isFinite(time)||time>now+300000)return 'unknown';
-      if(now-time>c.max_age_minutes*60000)return 'offline';
-    }
-    if(smoke?.state!=='off'||!known(siren)||!['clear','self_test'].includes(mode||''))return 'unknown';
-    if(mode==='self_test')return 'test';
+  export function lowBattery(h:Hass|undefined, d:Device, c:Config) {
     const battery = batteryLevel(get(h,d,'battery'));
-    if (battery !== undefined && battery <= c.battery_warning) return 'battery';
-    if (d.entities.battery && battery === undefined) return 'unknown';
+    return battery !== undefined && battery <= c.battery_warning;
+  }
+  export type Reachability = 'online'|'offline'|'unknown';
+  export function reachability(h:Hass|undefined,d:Device,c:Config,now=Date.now()):Reachability {
+    if (!h) return 'unknown';
+    if (h.connected===false || h.connection?.connected===false) return 'offline';
+    const smoke=get(h,d,'smoke'), siren=get(h,d,'siren_state');
+    const available = d.availability ? h.states[d.availability]?.state : undefined;
+    if (available==='off' || available==='unavailable' || smoke?.state==='unavailable' || siren?.state==='unavailable') return 'offline';
+    if (d.availability && available!=='on') return 'unknown';
+    if (c.max_age_minutes>0) {
+      const seen = get(h,d,'last_seen');
+      // HA state changes can be old on a sleeping sensor. Prefer its actual last-seen
+      // timestamp or explicit availability; otherwise use HA's latest sensor report.
+      let time: number | undefined;
+      if (d.entities.last_seen) time = known(seen) ? Date.parse(seen.state) : NaN;
+      else if (!d.availability) {
+        const required = d.entities.siren_state ? [smoke, siren] : [smoke];
+        const stamps = required.map(state=>Date.parse(state?.last_reported || state?.last_updated || ''));
+        if (stamps.some(stamp=>!Number.isFinite(stamp) || stamp>now+300000)) return 'unknown';
+        time = Math.min(...stamps);
+      }
+      if (time!==undefined && (!Number.isFinite(time) || time>now+300000)) return 'unknown';
+      if (time!==undefined && now-time>c.max_age_minutes*60000) return 'offline';
+    }
+    if (available==='on') return 'online';
+    if (smoke?.state!=='on' && smoke?.state!=='off') return 'unknown';
+    if (d.entities.siren_state && !known(siren)) return 'unknown';
+    return 'online';
+  }
+  export function status(h:Hass|undefined,d:Device,c:Config,now=Date.now()):Status {
+    const smoke=get(h,d,'smoke'), mode=get(h,d,'siren_state')?.state;
+    if (smoke?.state==='on' || mode==='fire') return 'fire';
+    if (mode==='pre_alarm') return 'pre';
+    if (mode==='burglar') return 'burglar';
+    const connection = reachability(h,d,c,now);
+    if (connection!=='online') return connection;
+    if (smoke?.state!=='off' || !['clear','self_test'].includes(mode || '')) return 'unknown';
+    if (mode==='self_test') return 'test';
+    if (lowBattery(h,d,c)) return 'battery';
+    if (d.entities.battery && batteryLevel(get(h,d,'battery'))===undefined) return 'unknown';
     return 'ok';
   }
-  export function summary(h:Hass|undefined,c:Config,now=Date.now()){
+  export function summary(h:Hass|undefined,c:Config,now=Date.now()) {
     const states=c.devices.map(d=>status(h,d,c,now));
-    return {states,worst:states.reduce<Status>((a,b)=>info[b].rank>info[a].rank?b:a,states.length?'ok':'unknown'),
+    return {
+      states,worst:states.reduce<Status>((a,b)=>info[b].rank>info[a].rank ? b : a,states.length ? 'ok' : 'unknown'),
       normal:states.filter(s=>s==='ok').length,alarms:states.filter(s=>['fire','pre','burglar'].includes(s)).length,
-      offline:states.filter(s=>s==='offline'||s==='unknown').length,
-      batteries:c.devices.filter(d=>{
-        const battery = batteryLevel(get(h,d,'battery'));
-        return battery !== undefined && battery <= c.battery_warning;
-      }).length};
+      online:c.devices.filter(d=>reachability(h,d,c,now)==='online').length,
+      offline:states.filter(s=>s==='offline' || s==='unknown').length,
+      batteries:c.devices.filter(d=>lowBattery(h,d,c)).length
+    };
   }
-  export function display(s:State|undefined,f:Field):string{
-    if(!known(s))return '—';
-    if(f==='last_seen'){const t=Date.parse(s.state);return Number.isFinite(t)?new Date(t).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'}):'—';}
-    if(s.state==='on')return 'Ein'; if(s.state==='off')return 'Aus';
-    const labels:Record<string,string>={clear:'Ruhe',pre_alarm:'Voralarm',fire:'Feueralarm',burglar:'Einbruchalarm',self_test:'Selbsttest',stop:'Stopp',low:'Niedrig',medium:'Mittel',high:'Hoch'};
-    if(Object.hasOwn(labels,s.state))return labels[s.state];
-    const n=Number(s.state);return (Number.isFinite(n)?n.toLocaleString('de-DE',{maximumFractionDigits:2}):s.state)+(typeof s.attributes.unit_of_measurement==='string'?' '+s.attributes.unit_of_measurement:'');
-  }
-  export function suggest(h:Hass|undefined,smoke:string):Device['entities']{
-    if(!h||!entityId(smoke,'binary_sensor'))return {};
-    const found:Device['entities']={smoke};const base=smoke.replace(/^binary_sensor\./,'').replace(/_smoke$/,'');const dev=h.entities?.[smoke]?.device_id;
-    for(const f of Object.keys(fields) as Field[]){if(f==='smoke')continue;
-      const matches=Object.keys(h.states).filter(id=>entityId(id,domain(f))&&id.endsWith('_'+f)&&(dev?h.entities?.[id]?.device_id===dev:id===domain(f)+'.'+base+'_'+f));
-      if(matches.length===1)found[f]=matches[0];
-    }return found;
-  }
-  // No fire activation, no generic silence, no write to sensitivity/pre-alarm in the overview.
-  export type Action='burglar'|'self_test'|'stop';
-  export function command(h:Hass|undefined,d:Device,c:Config,a:Action):{domain:string;service:string;data:Record<string,unknown>}|undefined {
-    if(!c.controls||!h||!['burglar','self_test','stop'].includes(a))return; const s=status(h,d,c); const id=d.entities.alarm;
-    const target=a==='self_test'?d.entities.self_test:id;
-    if(!target||c.devices.filter(x=>(a==='self_test'?x.entities.self_test:x.entities.alarm)===target).length!==1)return;
-    const registry = h.entities;
-    const smokeDevice = registry?.[d.entities.smoke || '']?.device_id;
-    if (!smokeDevice || registry?.[target]?.device_id !== smokeDevice ||
-        registry?.[d.entities.siren_state || '']?.device_id !== smokeDevice) return;
-    if (d.entities.last_seen && registry?.[d.entities.last_seen]?.device_id !== smokeDevice) return;
-    if(get(h,d,'smoke')?.state!=='off')return;
-    if(a==='self_test'&&['ok','battery'].includes(s)&&entityId(d.entities.self_test,'switch')&&known(get(h,d,'self_test'))&&get(h,d,'self_test')?.state==='off')return {domain:'switch',service:'turn_on',data:{entity_id:d.entities.self_test}};
-    if(a==='self_test')return;
-    if((a==='burglar'&&!['ok','battery'].includes(s))||(a==='stop'&&s!=='burglar'))return;
-    if(a==='stop'){
-      const seen = get(h, d, 'last_seen');
-      const siren = get(h, d, 'siren_state');
-      const reports = [known(seen) ? seen.state : '', siren?.last_updated ?? ''];
-      const now = Date.now();
-      const maxAge = Math.min(c.max_age_minutes * 60000, 120000);
-      if (maxAge === 0 || !reports.every(report => {
-        const age = now - Date.parse(report);
-        return age >= 0 && age <= maxAge;
-      })) return;
-      if(d.availability&&h.states[d.availability]?.state!=='on')return;
+  const numberFormat = new Intl.NumberFormat('de-DE',{maximumFractionDigits:2});
+  const dateFormat = new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short'});
+  export function display(s:State|undefined,f:Field):string {
+    if (!known(s)) return '—';
+    if (f==='last_seen') {
+      const time = Date.parse(s.state);
+      return Number.isFinite(time) ? dateFormat.format(time) : '—';
     }
-    const state=get(h,d,'alarm');if(!entityId(id,'select')||!known(state)||!Array.isArray(state.attributes.options)||!state.attributes.options.includes(a))return;
-    return {domain:'select',service:'select_option',data:{entity_id:id,option:a}};
+    if (f==='battery' && batteryLevel(s)===undefined) return '—';
+    const labels:Record<string,string> = {
+      on:'Ein',off:'Aus',clear:'Ruhe',pre_alarm:'Voralarm',fire:'Feueralarm',burglar:'Einbruchalarm',
+      self_test:'Selbsttest',stop:'Stopp',silenced:'Stumm gemeldet',low:'Niedrig',medium:'Mittel',high:'Hoch'
+    };
+    if (Object.hasOwn(labels,s.state)) return labels[s.state];
+    const n = Number(s.state);
+    const unit = s.attributes.unit_of_measurement;
+    return (Number.isFinite(n) ? numberFormat.format(n) : s.state) + (typeof unit==='string' && unit ? ' '+unit : '');
+  }
+  export type DeviceChoice = {key:string; name:string; deviceId?:string; smoke?:string};
+  export type DiscoverySource = {deviceId?:string; smoke?:string};
+  const classes:Partial<Record<Field,string>> = {
+    smoke:'smoke',temperature:'temperature',humidity:'humidity',illuminance:'illuminance',battery:'battery',aqi:'aqi'
+  };
+  const profileAliases:Partial<Record<Field,string[]>> = {
+    eco2:['eco2','equivalent_co2'], linkquality:['linkquality','link_quality'], aqi:['aqi','air_quality_index']
+  };
+  function propertyName(value:unknown):string {
+    if (typeof value !== 'string') return '';
+    return value.toLowerCase().replaceAll('₂','2').replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');
+  }
+  function matchesField(h:Hass, id:string, field:Field):boolean {
+    if (!entityId(id,domain(field))) return false;
+    const entry = h.entities?.[id], attributes = h.states[id]?.attributes;
+    const deviceClass = attributes?.device_class || entry?.device_class || entry?.original_device_class;
+    if (deviceClass && classes[field]) return deviceClass===classes[field];
+    const aliases = profileAliases[field] || [field];
+    const names = [
+      id.split('.')[1], entry?.translation_key, entry?.original_name,
+      entry?.unique_id?.replace(/_zigbee2mqtt$/i,'')
+    ].map(propertyName);
+    if (aliases.some(alias=>names.some(name=>name===alias || name.endsWith('_'+alias)))) return true;
+    // A renamed command selector also has the profile's distinctive option set.
+    const options = attributes?.options;
+    return field==='alarm' && Array.isArray(options) && ['stop','pre_alarm','fire','burglar'].every(v=>options.includes(v));
+  }
+  function members(h:Hass, choice:DiscoverySource):string[] {
+    const smokeDevice = h.entities?.[choice.smoke || '']?.device_id;
+    if (smokeDevice && choice.deviceId && smokeDevice!==choice.deviceId) return [];
+    const device = choice.deviceId || smokeDevice;
+    if (device && h.entities && Object.keys(h.entities).length) {
+      return Object.keys(h.states).filter(id=>h.entities?.[id]?.device_id===device);
+    }
+    if (!entityId(choice.smoke,'binary_sensor')) return [];
+    if (!choice.smoke.endsWith('_smoke')) return h.states[choice.smoke] ? [choice.smoke] : [];
+    const prefix = choice.smoke.split('.')[1].slice(0,-'_smoke'.length);
+    const exact = new Set(profileFields.map(field=>domain(field)+'.'+prefix+'_'+field));
+    exact.add(choice.smoke);
+    return Object.keys(h.states).filter(id=>!h.entities?.[id]?.device_id && exact.has(id));
+  }
+  export function deviceChoices(h:Hass|undefined):DeviceChoice[] {
+    if (!h) return [];
+    const groups = new Map<string,{deviceId?:string; smoke:string[]; hasSiren:boolean}>();
+    for (const id of Object.keys(h.states)) {
+      const smoke = matchesField(h,id,'smoke'), siren = matchesField(h,id,'siren_state');
+      if (!smoke && !siren) continue;
+      const deviceId = h.entities?.[id]?.device_id || undefined;
+      if (!deviceId && !smoke) continue;
+      const key = deviceId || id;
+      const group = groups.get(key) || {deviceId,smoke:[],hasSiren:false};
+      if (smoke) group.smoke.push(id);
+      if (siren) group.hasSiren=true;
+      groups.set(key,group);
+    }
+    return Array.from(groups,([key,group])=>{
+      const smoke = group.smoke.length===1 ? group.smoke[0] : undefined;
+      const device = h.devices?.[group.deviceId || ''];
+      const friendlyName = h.states[smoke || '']?.attributes.friendly_name;
+      return {
+        key,deviceId:group.deviceId,smoke,priority:group.smoke.length ? (group.hasSiren ? 0 : 1) : 2,
+        name:device?.name_by_user || device?.name || (typeof friendlyName==='string' ? friendlyName : key)
+      };
+    }).sort((a,b)=>a.priority-b.priority || a.name.localeCompare(b.name,'de'));
+  }
+  export function fieldCandidates(h:Hass|undefined,field:Field,choice:DiscoverySource,advanced=false):string[] {
+    if (!h) return [];
+    const ids = advanced ? Object.keys(h.states) : members(h,choice);
+    return ids.filter(id=>entityId(id,domain(field))).sort((a,b)=>
+      Number(matchesField(h,b,field))-Number(matchesField(h,a,field)) || a.localeCompare(b,'de')
+    );
+  }
+  export function discover(h:Hass|undefined,choice:DiscoverySource) {
+    const entities:Device['entities'] = {};
+    const ambiguous:Field[] = [];
+    if (h) {
+      const ids = members(h,choice);
+      for (const field of profileFields) {
+        if (field==='smoke' && entityId(choice.smoke,'binary_sensor') && ids.includes(choice.smoke)) {
+          entities.smoke = choice.smoke;
+          continue;
+        }
+        const matches = ids.filter(id=>matchesField(h,id,field));
+        if (matches.length===1) entities[field]=matches[0];
+        else if (matches.length>1) ambiguous.push(field);
+      }
+    }
+    return {entities,ambiguous};
+  }
+  export function suggest(h:Hass|undefined,smoke:string):Device['entities'] {
+    return discover(h,{smoke}).entities;
+  }
+
+  export type Action = 'burglar'|'self_test'|'stop';
+  export function command(h:Hass|undefined,d:Device,c:Config,a:Action):{domain:string;service:string;data:Record<string,unknown>}|undefined {
+    if (!c.controls || !h || !['burglar','self_test','stop'].includes(a)) return;
+    const field = a==='self_test' ? 'self_test' : 'alarm';
+    const target = d.entities[field];
+    if (!target || !matchesField(h,target,field) || c.devices.filter(device=>device.entities[field]===target).length!==1) return;
+    if (!matchesField(h,d.entities.smoke || '', 'smoke') || !matchesField(h,d.entities.siren_state || '', 'siren_state')) return;
+    const registry = h.entities;
+    const device = registry?.[d.entities.smoke || '']?.device_id;
+    if (!device || (d.registry_id && d.registry_id!==device) || registry?.[target]?.device_id!==device ||
+        registry?.[d.entities.siren_state || '']?.device_id!==device) return;
+    if (d.entities.last_seen && registry?.[d.entities.last_seen]?.device_id!==device) return;
+    if (get(h,d,'smoke')?.state!=='off' || reachability(h,d,c)!=='online') return;
+    const current = status(h,d,c);
+    if (a==='stop') {
+      if (current!=='burglar' || !matchesField(h,d.entities.last_seen || '', 'last_seen')) return;
+      const seen = get(h,d,'last_seen');
+      const siren = get(h,d,'siren_state');
+      const now = Date.now(), maxAge = Math.min(c.max_age_minutes*60000,120000);
+      if (maxAge===0 || ![known(seen) ? seen.state : '',siren?.last_updated || ''].every(report=>{
+        const age = now-Date.parse(report);
+        return age>=0 && age<=maxAge;
+      })) return;
+    } else if (current!=='ok' && current!=='battery') return;
+    const state = h.states[target];
+    if (!known(state)) return;
+    if (a==='self_test') {
+      if (state.state==='off') return {domain:'switch',service:'turn_on',data:{entity_id:target}};
+      return;
+    }
+    if (!Array.isArray(state.attributes.options) || !state.attributes.options.includes(a)) return;
+    return {domain:'select',service:'select_option',data:{entity_id:target,option:a}};
   }
 }

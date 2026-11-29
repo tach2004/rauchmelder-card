@@ -1,15 +1,26 @@
 # Rauchmelder Card
 
-Eigenständige deutschsprachige Home-Assistant-Karte für mehrere Rauchwarnmelder mit Hausübersicht, Sensorwerten und optionaler Sirenenbedienung.
+Die Rauchmelder-Zentrale zeigt, welcher Melder Rauch meldet, wann er zuletzt erreichbar war und welche Raumwerte er liefert. Wähle einen Melder im Hausbild oder in der Geräteübersicht, um seinen Status und seine Messwerte zu sehen. Das mitgelieferte Hausbild und die beiden Gerätegrafiken funktionieren lokal.
 
-**Entwicklungsstand:** erster lokaler Teststand; keine Freigabe für produktive Alarmfunktionen. Die Karte ersetzt keine Rauchwarnmelder oder Alarmanlage. Eine grüne Anzeige bedeutet lediglich, dass die konfigurierten Entitäten aktuell keinen Alarm melden.
+![Dashboard mit vier synthetischen Rauchmeldern, Hausansicht und Messwerten](docs/dashboard.png)
 
-## Einrichtung (nach Freigabe)
+*Browseransicht mit Demodaten.*
 
-Für einen lokalen Test `dist/rauchmelder-card.js` nach `www/rauchmelder-card.js` im Home-Assistant-Konfigurationsverzeichnis kopieren und `/local/rauchmelder-card.js` als Dashboard-Ressource vom Typ JavaScript-Modul eintragen. Im Dashboard den Kartentyp `custom:rauchmelder-card` auswählen und im Karteneditor die Rauchentität und die übrigen Entitäten zuordnen. Der Editor schlägt passende Entitäten anhand der Gerätegruppe bzw. des Entitätspräfixes vor. Die Vorschläge vor dem Speichern kontrollieren. Für die Hausansicht ein lokales Bild auswählen und die Rauchmelder per Drag-and-drop positionieren.
+## Installation mit HACS
 
-Weitere Rauchmelder können im Editor ergänzt werden. Verfügbarkeit und maximal zulässiges Alter der letzten Meldung je Installation prüfen. Manuelle Sirenenbefehle sind standardmäßig deaktiviert und setzen eine eindeutige Gerätezuordnung in Home Assistant voraus. Die Installation über HACS ist nach dem ersten geprüften Release vorgesehen.
+1. Öffne in HACS die **Benutzerdefinierten Repositories** und füge `https://github.com/tach2004/rauchmelder-card` in der Kategorie **Dashboard** hinzu.
+2. Lade die gewünschte veröffentlichte Version der **Rauchmelder Card** herunter.
+3. Prüfe unter **Einstellungen → Dashboards → Ressourcen**, ob `/hacsfiles/rauchmelder-card/rauchmelder-card.js` als **JavaScript-Modul** eingetragen ist. Ergänze den Eintrag bei Bedarf und lade die Seite neu.
 
-## Entwicklung
+## Manuelle Installation
 
-Node 22+, `npm ci --ignore-scripts`, `npm run check`, `npm run build`, `npm test`, `npm run privacy`. Siehe AGENTS.md und SPEC.md. Private Bilder, Entitäten und Konfigurationen bleiben auf der jeweiligen HA-Instanz. Keine externen Laufzeitabhängigkeiten.
+Lade `rauchmelder-card.js` aus dem gewünschten Release. Bei einem Release ohne separaten JS-Download findest du die Datei unter `dist/` im Quellarchiv. Kopiere sie nach `www/rauchmelder-card.js` im Home-Assistant-Konfigurationsverzeichnis. Trage `/local/rauchmelder-card.js` als Dashboard-Ressource vom Typ **JavaScript-Modul** ein und lade die Seite neu. [Veröffentlichte Versionen](https://github.com/tach2004/rauchmelder-card/releases)
+
+## Einrichtung
+
+1. Öffne dein Dashboard im Bearbeitungsmodus und füge die **Rauchmelder Card** hinzu.
+2. Füge im Karteneditor einen Melder hinzu und suche das zugehörige Home-Assistant-Gerät. Prüfe die erkannten Entitäten und ergänze fehlende Zuordnungen über die Suche. Die Rauchentität liefert den tatsächlichen Rauchzustand.
+3. Benenne Geräte und Räume. Platziere sie für Desktop und Handy auf dem Hausbild oder gib ihre Position in Prozent ein. Speichere deine Änderungen im Dashboard.
+4. Stelle die Altersschwelle passend zum Meldeintervall deiner Geräte ein. Bei Bedarf lässt sich die Sirenenbedienung gezielt freigeben. Die Karte ergänzt die lokale Rauchwarnfunktion.
+
+Eine Panel-Ansicht gibt der Hausgrafik viel Platz. In einer Sections-Ansicht lässt sich die Karte mit weiteren Dashboard-Elementen kombinieren. [Panel-Beispiel](examples/panel.yaml) · [Sections-Beispiel](examples/sections.yaml)

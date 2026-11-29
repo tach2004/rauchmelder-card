@@ -14,3 +14,9 @@ Eigenständige Home-Assistant-Karte. Vor Änderungen SPEC.md lesen. Nur dieses R
 - PUBLIC_GIT_NAME lokal als freigegebenes öffentliches Pseudonym setzen. CI verwendet den öffentlichen Repository-Inhaber als erwarteten Namen. `node scripts/privacy.mjs --staged --history` ausführen, zusätzlich manuell prüfen. Keine Ausgabe von Fundwerten in Logs. Git-Metadaten vor Veröffentlichung ausdrücklich kontrollieren; keine unsicheren automatischen Erstcommits.
 - Actions: minimale Rechte, unveränderliche Action-Referenzen, kein pull_request_target, keine persistierten Zugangsdaten, keine Secrets in Logs, npm ci --ignore-scripts, keine Uploads privater Artefakte. Releases nur aus freigegebenem und geprüftem main. Schreibrechte nur in separatem Veröffentlichungsjob.
 - Individuelle Hausgrafiken nur lokal in HA konfigurieren. Bereits öffentliche, generische Hausillustrationen dürfen nach ausdrücklicher Freigabe und Prüfung der Nutzungsrechte und Bildmetadaten übernommen werden. /local/ ist nicht automatisch zugriffsgeschützt. Keine externen Uploads oder URLs. Den Hinweis im Editor erhalten.
+
+## Dashboard und Standardgrafiken
+
+- Die drei freigegebenen generischen WebP-Dateien in `src/assets/` bytegenau erhalten. Prüfsummen, Container und aus dem Bundle dekodierte Bytes prüfen. Die README-Vorschau in `docs/dashboard.png` ausschließlich aus der laufenden Karte mit synthetischen Daten erzeugen und vor der Veröffentlichung visuell prüfen.
+- Hausbild, Geräte und Raumlabels verwenden dieselbe proportionale Bildfläche. Bei Änderungen Desktop und Handy in Panel- und Sections-Anordnung prüfen. Geräteauswahl, Fokus, geöffnete Details, gespeicherte Zuordnungen und Positionswerte erhalten.
+- Unklare Registertreffer im Editor zur manuellen Auswahl anbieten. Eine Verfügbarkeitsmeldung, eine Batteriewarnung und ein aktiver Alarm können gleichzeitig vorliegen. Diese Kombinationen und die Bestätigung von Einzel- und Gruppenbefehlen mit simulierten Serviceaufrufen testen.

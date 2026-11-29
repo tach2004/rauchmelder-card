@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict';
+
+async function mount(page,count=4,options={}) {
+  await page.evaluate(async(count,options)=>{
+    window.demo.host.style.cssText='';
+    const {card}=window.demo.mountCard(count,options);
+    await Promise.all([...card.shadowRoot.querySelectorAll('img')].map(img=>img.decode()));
+  },count,options);
+  await page.idle();
+}
+
+async function geometry(page) {
+  return page.evaluate(()=>{
+    const {card}=window.demo.current;
+    const root=card.shadowRoot;
+    const box=selector=>{
+      const rect=root.querySelector(selector).getBoundingClientRect();
+      return {left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom,width:rect.width,height:rect.height};
+    };
+    const host=window.demo.host;
+    return {
+      host:host.clientWidth, scroll:host.scrollWidth,
+      card:box('.card'), house:box('.house'), detail:box('.detail'),
+      metrics:root.querySelectorAll('.metric').length,
+      tiles:root.querySelectorAll('.tile').length, markers:root.querySelectorAll('.marker').length,
+      firstMarker:box('.marker'), headerFont:getComputedStyle(root.querySelector('h1')).fontSize,
+      columns:getComputedStyle(root.querySelector('.tiles')).gridTemplateColumns,
+    };
+  });
+}
+
+async function testLayout(page) {
+  for(const width of [1280,1920,390,430]){
+    await page.viewport(width);
+    for(const count of [1,4,7]){
+      await mount(page,count);
+      const g=await geometry(page);
+      assert.equal(g.tiles,count);assert.equal(g.markers,count);assert.equal(g.metrics,5);
+      assert.ok(g.scroll<=g.host+1,'horizontal overflow at '+width);
+      assert.ok(Math.abs(g.house.width/g.house.height - 1672/941)<0.08,'proportional house image');
+      if(width>430){
+        assert.ok(g.house.right<=g.detail.left+1,'desktop main panels are side by side');
+        assert.ok(Math.abs(g.detail.width / g.house.width - 1)<0.25,'balanced desktop columns');
+      } else {
+        assert.ok(g.detail.top>=g.house.bottom-1,'mobile main panels are stacked');
+      }
+    }
+  }
+  await page.viewport(1920);
+  await mount(page,4,{desktop_width:950,desktop_font:90});
+  const small=await geometry(page);
+  await mount(page,4,{desktop_width:1680,desktop_font:135});
+  const large=await geometry(page);
+  assert.ok(large.card.width>small.card.width+500 && small.card.width<=951,'desktop maximum width');
+  assert.ok(parseFloat(large.headerFont)>parseFloat(small.headerFont),'desktop font setting');
+  await page.evaluate(()=>{window.demo.host.style.width='410px';});
+  await page.idle();
+  const narrow=await geometry(page);
+  assert.ok(narrow.detail.top>=narrow.house.bottom-1,'narrow Sections-style container on large desktop');
+  for(const theme of ['light','dark']){
+    await page.evaluate(theme=>{document.documentElement.className=theme;},theme);
+    await page.viewport(390);
+    await mount(page,4,{mobile_columns:2,mobile_font:110,mobile_compact:true});
+    const mobile=await geometry(page);
+    assert.ok(mobile.scroll<=mobile.host+1,'two-column compact overflow in '+theme);
+    assert.equal(mobile.columns.trim().split(/\s+/).length,2,'compact tile columns');
+  }
+}
+
+async function testSelection(page) {
+  await page.viewport(1440);
+  await mount(page);
+  const result=await page.evaluate(async()=>{
+    const {card,config,hass}=window.demo.current;
+    const r=card.shadowRoot;
+    const names=[];
+    for(const [selector,index] of [['.marker',2],['.tile',3],['button.room-label',0]]){
+      r.querySelectorAll(selector)[index].click();
+      names.push(r.querySelector('.detail h2').textContent);
+    }
+    const house=r.querySelector('.house-image');
+    const imageSizes=[];
+    for(const selector of ['.house-image','.product img','.marker img']){
+      const image=r.querySelector(selector);
+      await image.decode();
+      imageSizes.push([image.naturalWidth,image.naturalHeight,image.currentSrc.startsWith('data:image/webp;base64,')]);
+    }
+    const marker=r.querySelector('.marker');
+    marker.focus();
+    hass.states['sensor.demo_unrelated']={state:'36',attributes:{}};
+    card.hass=hass;
+    const unrelatedStable=marker===r.querySelector('.marker') && r.activeElement===marker;
+    const temperature=config.devices[0].entities.temperature;
+    hass.states[temperature]={...hass.states[temperature],state:'24.3'};
+    card.hass=hass;
+    const temperatureRendered=r.querySelector('.metric').textContent.includes('24,3');
+    return {names,expected:[2,3,0].map(i=>config.devices[i].name),imageSizes,unrelatedStable,
+      temperatureRendered,imageStable:house===r.querySelector('.house-image')};
+  });
+  assert.deepEqual(result.names,result.expected,'selection by house, tile and room');
+  assert.deepEqual(result.imageSizes,[[1672,941,true],[768,554,true],[256,189,true]]);
+  assert.ok(result.unrelatedStable && result.imageStable,'stable focus and image across HA updates');
+  assert.ok(result.temperatureRendered,'live value and German number formatting');
+  await page.evaluate(()=>{
+    const r=window.demo.current.card.shadowRoot;
+    r.querySelector('.details-open').click();
+    if(!r.querySelector('dialog[open]'))throw Error('Details must open');
+    if(r.querySelectorAll('.details-extra .extra-row').length!==6)throw Error('Missing detail field controls');
+    r.querySelector('dialog[open]').close();
+    r.querySelector('button.add').click();
+    if(!r.querySelector('dialog[open]')?.textContent.match(/bearbeiten|Editor/i))throw Error('Configuration instructions in uneditable view');
+    r.querySelector('dialog[open]').close();
+  });
+}
+
+async function testStates(page) {
+  await mount(page);
+  const cases=[
+    ['siren_state','pre_alarm','pre'],['siren_state','burglar','burglar'],['siren_state','self_test','test'],
+    ['battery','12','battery'],['smoke','unavailable','offline'],['smoke','unknown','unknown'],
+    ['smoke',null,'unknown'],['last_seen','2000-01-01T00:00:00Z','offline'],['smoke','on','fire']
+  ];
+  for(const [field,value,status] of cases){
+    const actual=await page.evaluate((field,value)=>{
+      const {card,config,hass}=window.demo.mountCard(1);
+      const id=config.devices[0].entities[field];
+      if(value===null)delete hass.states[id]; else hass.states[id]={...hass.states[id],state:value};
+      card.hass=hass;
+      const r=card.shadowRoot;
+      return {marker:r.querySelector('.marker').dataset.status,tile:r.querySelector('.tile').dataset.status,
+        summary:r.querySelector('.summary').dataset.status,online:r.querySelector('[data-summary=online]').textContent};
+    },field,value);
+    assert.equal(actual.marker,status);assert.equal(actual.tile,status);assert.equal(actual.summary,status);
+    if(['pre','burglar','test','battery','fire'].includes(status))assert.match(actual.online,/1\s*\/\s*1/);
+  }
+  const combined=await page.evaluate(()=>{
+    const {card,config,hass}=window.demo.current;
+    const ids=config.devices[0].entities;
+    hass.states[ids.last_seen].state='2000-01-01T00:00:00Z';
+    hass.states[ids.battery].state='8';
+    card.hass=hass;
+    const root=card.shadowRoot;
+    return {state:root.querySelector('.summary').dataset.status, online:root.querySelector('[data-summary=online]').textContent,
+      battery:root.querySelector('[data-summary=batteries]').textContent};
+  });
+  assert.equal(combined.state,'fire');
+  assert.match(combined.online,/0\s*\/\s*1/);
+  assert.equal(combined.battery,'1','concurrent alarms, offline and low battery remain visible');
+  await page.media([{name:'prefers-reduced-motion',value:'reduce'}]);
+  assert.ok(await page.evaluate(()=>{
+    const root=window.demo.current.card.shadowRoot;
+    return [...root.querySelector('.marker').querySelectorAll('*'),root.querySelector('.marker')].every(el=>getComputedStyle(el).animationName==='none');
+  }),'reduced motion suppresses marker animation');
+  await page.media([]);
+}
+
+async function testActions(page){
+  await mount(page);
+  assert.ok(await page.evaluate(()=>[...window.demo.current.card.shadowRoot.querySelectorAll('[data-action]')].filter(el=>['stop','self_test','burglar'].includes(el.dataset.action)).every(el=>el.disabled)),'controls disabled by default');
+  await mount(page,4,{controls:true});
+  await page.evaluate(()=>{
+    const {card,hass,config}=window.demo.current;
+    const root=card.shadowRoot;
+    const selfTest=()=>root.querySelector('.alarm [data-action=self_test]');
+    if(selfTest().disabled)throw Error('Group self-test unexpectedly disabled');
+    window.confirm=()=>false;
+    selfTest().click();
+    if(hass.calls.length)throw Error('Service sent after cancellation');
+    window.confirm=()=>true;
+    hass.callService=async(domain,service,data)=>{
+      hass.calls.push({domain,service,data});
+      card.setConfig({...config,controls:false});
+    };
+    selfTest().click();
+  });
+  await page.idle();
+  const aborted=await page.evaluate(()=>window.demo.current.hass.calls);
+  assert.equal(aborted.length,1,'configuration change cancels remaining group commands');
+  assert.equal(aborted[0].domain,'switch');assert.equal(aborted[0].service,'turn_on');
+  await mount(page,4,{controls:true});
+  await page.evaluate(()=>{
+    const {card,hass}=window.demo.current;
+    hass.callService=async(domain,service,data)=>{
+      hass.calls.push({domain,service,data});
+      if(hass.calls.length===2)throw Error('Simulated transport failure');
+    };
+    card.shadowRoot.querySelector('.alarm [data-action=burglar]').click();
+  });
+  await page.idle();
+  const result=await page.evaluate(()=>({
+    calls:window.demo.current.hass.calls,
+    message:window.demo.current.card.shadowRoot.querySelector('.message')?.textContent,
+  }));
+  assert.ok(result.calls.length>=2);
+  assert.ok(result.calls.every(c=>c.data.option==='burglar'));
+  assert.match(result.message,/fehlgeschlagen|abgebrochen/i,'partial group failure is visible');
+  await mount(page,2,{controls:true});
+  await page.evaluate(()=>{
+    const {card,config,hass}=window.demo.current;
+    window.confirm=()=>{
+      hass.states[config.devices[0].entities.smoke].state='on';
+      card.hass=hass;
+      return true;
+    };
+    card.shadowRoot.querySelector('.alarm [data-action=self_test]').click();
+  });
+  assert.equal(await page.evaluate(()=>window.demo.current.hass.calls.length),0,'state rechecked after confirmation');
+  await mount(page,1,{controls:true});
+  const single=await page.evaluate(async()=>{
+    const {card,hass,config}=window.demo.current;
+    window.confirm=()=>true;
+    card.shadowRoot.querySelector('.details-open').click();
+    card.shadowRoot.querySelector('.single-actions [data-action=self_test]').click();
+    await Promise.resolve();
+    return {calls:hass.calls,expected:config.devices[0].entities.self_test,state:card.shadowRoot.querySelector('.summary').dataset.status};
+  });
+  assert.equal(single.calls.length,1);
+  assert.equal(single.calls[0].data.entity_id,single.expected);
+  assert.equal(single.state,'ok','HA state remains independent from service acknowledgement');
+  await mount(page,4,{controls:true});
+  const group=await page.evaluate(async()=>{
+    const {card,hass,config}=window.demo.current;
+    config.devices[1].group_enabled=false;
+    card.setConfig(config);
+    card.shadowRoot.querySelector('.alarm [data-action=self_test]').click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    return {targets:hass.calls.map(c=>c.data.entity_id),expected:config.devices.filter(d=>d.group_enabled!==false).map(d=>d.entities.self_test)};
+  });
+  assert.deepEqual(group.targets,group.expected,'only participating group members receive a command');
+
+}
+
+export async function testCard(page) {
+  await testLayout(page);
+  await testSelection(page);
+  await testStates(page);
+  await testActions(page);
+}

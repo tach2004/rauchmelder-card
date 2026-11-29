@@ -1,18 +1,519 @@
 namespace Rauchmelder {
- export class Editor extends HTMLElement {
-  private c:Config=normalize({});private _h?:Hass;private root=this.attachShadow({mode:'open'});private mobile=false;
-  setConfig(c:Config){this.c=normalize(c);this.draw();}set hass(h:Hass){const first=!this._h;this._h=h;if(first)this.draw();}
-  connectedCallback(){this.draw();}
-  private save(redraw=true){this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:structuredClone(this.c)},bubbles:true,composed:true}));if(redraw)this.draw();}
-  private field(label:string,value:string,change:(v:string)=>void,type='text'){const w=el('label','field');w.append(el('span','',label));const i=el('input');i.type=type;i.value=value;i.addEventListener('change',()=>change(i.value));w.append(i);return w;}
-  private check(label:string,value:boolean,change:(b:boolean)=>void){const w=el('label');const i=el('input');i.type='checkbox';i.checked=value;i.addEventListener('change',()=>change(i.checked));w.append(i,document.createTextNode(' '+label));return w;}
-  private selectField(label:string,value:string,filter:(id:string)=>boolean,change:(v:string)=>void){const w=el('label','field');w.append(el('span','',label));const s=el('select');const empty=el('option','','Nicht zugeordnet');empty.value='';s.append(empty);const ids=new Set(Object.keys(this._h?.states||{}).filter(filter));if(value)ids.add(value);for(const id of [...ids].sort()){const o=el('option','',id);o.value=id;s.append(o);}s.value=value;s.addEventListener('change',()=>change(s.value));w.append(s);return w;}
-  private draw(){this.root.replaceChildren();const style=el('style');style.textContent=editorCss;const form=el('div','form');this.root.append(style,form);
-    form.append(this.field('Titel',this.c.title,v=>{this.c.title=v;this.save(false);}),this.field('Lokales Hausbild (z. B. /local/house.webp)',this.c.house_image,v=>{this.c.house_image=localImage(v);this.save();}),el('div','hint','Nur lokale Bildpfade. /local/ ist nicht automatisch zugriffsgeschützt. Keine privaten Bilder veröffentlichen.'),this.check('Statusanimationen',this.c.animations,v=>{this.c.animations=v;this.save(false);}),this.check('Manuelle Sirenensteuerung erlauben (standardmäßig aus)',this.c.controls,v=>{this.c.controls=v;this.save(false);}),this.field('Batteriewarnung (%)',String(this.c.battery_warning),v=>{this.c=normalize({...this.c,battery_warning:Number(v)});this.save();},'number'),this.field('Maximalalter letzter Meldung (Minuten; 0 = aus)',String(this.c.max_age_minutes),v=>{this.c=normalize({...this.c,max_age_minutes:Number(v)});this.save();},'number'),this.selectField('Alarmanlage (optional, nur Anzeige)',this.c.alarm_panel||'',id=>entityId(id,'alarm_control_panel'),v=>{this.c.alarm_panel=v||undefined;this.save(false);}));
-    const p=el('div','preview');if(this.c.house_image){const img=el('img');img.referrerPolicy='no-referrer';img.src=this.c.house_image;img.alt='Positionen der Rauchmelder';img.addEventListener('load',()=>{if(img.naturalWidth&&img.naturalHeight)p.style.aspectRatio=img.naturalWidth+' / '+img.naturalHeight;});p.append(img);}const mobile=this.mobile;form.append(button(mobile?'Positionen: Mobil (wechseln)':'Positionen: Desktop (wechseln)',()=>{this.mobile=!mobile;this.draw();}),p);
-    for(const d of this.c.devices){const pin=button(d.name,()=>{},'pin');pin.style.left=(mobile?d.mobile_x??d.x:d.x)+'%';pin.style.top=(mobile?d.mobile_y??d.y:d.y)+'%';pin.addEventListener('pointerdown',e=>{e.preventDefault();pin.setPointerCapture(e.pointerId);});pin.addEventListener('pointermove',e=>{if(!pin.hasPointerCapture(e.pointerId))return;const r=p.getBoundingClientRect();const x=Math.max(0,Math.min(100,(e.clientX-r.left)/r.width*100)),y=Math.max(0,Math.min(100,(e.clientY-r.top)/r.height*100));pin.style.left=x+'%';pin.style.top=y+'%';});pin.addEventListener('pointerup',e=>{if(!pin.hasPointerCapture(e.pointerId))return;pin.releasePointerCapture(e.pointerId);const x=Number.parseFloat(pin.style.left),y=Number.parseFloat(pin.style.top);if(mobile){d.mobile_x=x;d.mobile_y=y;}else{d.x=x;d.y=y;}this.save();});p.append(pin);}
-    this.c.devices.forEach((d,index)=>{const f=el('fieldset');f.append(el('legend','',d.name));const tools=el('div','tools');tools.append(button('↑',()=>{[this.c.devices[index-1],this.c.devices[index]]=[d,this.c.devices[index-1]];this.save();},'',index===0),button('↓',()=>{[this.c.devices[index+1],this.c.devices[index]]=[d,this.c.devices[index+1]];this.save();},'',index===this.c.devices.length-1),button('Entfernen',()=>{this.c.devices.splice(index,1);this.save();}));f.append(tools,this.field('Raum / Name',d.name,v=>{d.name=v;this.save();}),this.selectField('Rauch-Entität (passende Entitäten vorschlagen)',d.entities.smoke||'',id=>entityId(id,'binary_sensor'),v=>{if(v){const s=suggest(this._h,v);d.entities=s;}else d.entities={};this.save();}));const grid=el('div','columns');for(const key of Object.keys(fields) as Field[]){if(key==='smoke')continue;grid.append(this.selectField(fields[key],d.entities[key]||'',id=>entityId(id,domain(key)),v=>{if(v)d.entities[key]=v;else delete d.entities[key];this.save(false);}));}grid.append(this.selectField('Verfügbarkeit (optional; on = verfügbar)',d.availability||'',id=>entityId(id,'binary_sensor'),v=>{d.availability=v||undefined;this.save(false);}));f.append(grid);const pos=el('div','columns');for(const axis of ['x','y','mobile_x','mobile_y'] as const)pos.append(this.field(axis+' (%)',String(d[axis]??50),v=>{d[axis]=Math.max(0,Math.min(100,Number(v)||0));this.save();},'number'));f.append(pos);form.append(f);});
-    form.append(button('+ Rauchmelder hinzufügen',()=>{this.c.devices.push({id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''),name:'Rauchmelder',x:50,y:50,entities:{}});this.save();}));
+  type Choice = {key: string; name: string; search?: string};
+  type Scope = {deviceId?: string; smoke?: string};
+  type Registry = NonNullable<Hass['entities']>;
+  const profileFields = Object.keys(fields) as Field[];
+
+  export class Editor extends HTMLElement {
+    private c = normalize({});
+    private raw: Partial<Config> = {};
+    private ha?: Hass;
+    private registry?: Registry;
+    private registryRequested = false;
+    private merged?: Registry;
+    private display?: Registry;
+    private revision = 0;
+    private mobile = false;
+    private advanced = new Set<string>();
+    private open = new Map<string, boolean>([['devices', true]]);
+    private root = this.attachShadow({mode: 'open'});
+    private serial = 0;
+    private restoringFocus = false;
+
+    setConfig(raw: Partial<Config>) {
+      this.raw = raw;
+      const next = normalize(raw);
+      if (JSON.stringify(next) === JSON.stringify(this.c)) return;
+      this.c = next;
+      this.draw();
+    }
+
+    set hass(value: Hass) {
+      const previous = this.ha;
+      this.ha = value;
+      if (previous?.connection !== value.connection) this.resetRegistry();
+      if (this.isConnected) this.loadRegistry();
+      if (!previous || previous.devices !== value.devices || previous.entities !== value.entities) {
+        if (!(this.root.activeElement instanceof HTMLInputElement)) this.draw();
+      }
+    }
+
+    connectedCallback() { this.loadRegistry(); this.draw(); }
+    disconnectedCallback() { this.resetRegistry(); }
+
+    private resetRegistry() {
+      this.revision++;
+      this.registry = undefined;
+      this.merged = undefined;
+      this.registryRequested = false;
+    }
+
+    private async loadRegistry() {
+      if (this.registryRequested || !this.ha?.callWS) return;
+      this.registryRequested = true;
+      const revision = this.revision;
+      try {
+        const entries = await this.ha.callWS<Array<Registry[string] & {entity_id: string}>>({type: 'config/entity_registry/list'});
+        if (revision !== this.revision || !Array.isArray(entries)) return;
+        this.registry = Object.fromEntries(entries.filter(entry => entityId(entry.entity_id)).map(entry => [entry.entity_id, entry]));
+        if (!this.root.activeElement) this.draw();
+      } catch { /* Home Assistant can restrict registry access. Display entries remain usable. */ }
+    }
+
+    private get source(): Hass | undefined {
+      if (!this.ha || !this.registry) return this.ha;
+      if (!this.merged || this.display !== this.ha.entities) {
+        this.display = this.ha.entities;
+        this.merged = {...this.registry, ...this.mergedDisplayEntries()};
+      }
+      return {...this.ha, entities:this.merged};
+    }
+
+    private mergedDisplayEntries(): Registry {
+      const display = this.ha?.entities || {};
+      return Object.fromEntries(Object.entries(display).map(([id, entry]) =>
+        [id, {...this.registry?.[id], ...entry}]));
+    }
+
+    private save() {
+      this.c = normalize(this.c);
+      const config = structuredClone({...this.raw, ...this.c});
+      if (!this.c.alarm_panel) delete config.alarm_panel;
+      this.raw = config;
+      this.dispatchEvent(new CustomEvent('config-changed', {detail:{config}, bubbles:true, composed:true}));
+      this.draw();
+    }
+
+    private newId() {
+      return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+    }
+
+    private section(key: string, title: string, ...children: HTMLElement[]) {
+      const node = el('details', 'group');
+      node.dataset.section = key;
+      node.open = this.open.get(key) ?? false;
+      const body = el('div', 'section-body');
+      body.append(...children);
+      node.append(el('summary', '', title), body);
+      node.addEventListener('toggle', () => { if (node.isConnected) this.open.set(key, node.open); });
+      return node;
+    }
+
+    private action(key: string, label: string, fn: () => void, disabled = false) {
+      const control = button(label, fn, '', disabled);
+      control.dataset.action = key;
+      return control;
+    }
+
+    private field(label: string, key: string, value: string, apply: (v:string) => void, range?: [number,number,number?]) {
+      const wrap = el('label', 'field');
+      wrap.append(el('span', '', label));
+      const input = el('input');
+      input.dataset.input = key;
+      input.value = value;
+      if (range) {
+        input.type = 'number';
+        input.min = String(range[0]); input.max = String(range[1]); input.step = String(range[2] ?? 1);
+        input.required = true;
+      }
+      input.addEventListener('change', () => {
+        if (!input.reportValidity()) return;
+        apply(input.value);
+      });
+      wrap.append(input);
+      return wrap;
+    }
+
+    private check(label: string, key: string, checked: boolean, apply: (v:boolean) => void) {
+      const wrap = el('label', 'check');
+      const input = el('input');
+      input.type = 'checkbox'; input.checked = checked; input.dataset.action = key;
+      input.addEventListener('change', () => apply(input.checked));
+      wrap.append(input, document.createTextNode(label));
+      return wrap;
+    }
+
+    // This combobox is available even before the HA frontend loads its selector components.
+    private picker(label: string, key: string, current: string, selectedText: string,
+                   choices: () => Choice[], apply: (value:string) => void, clear = true) {
+      const wrap = el('div', 'field');
+      const row = el('div', 'picker-row');
+      const input = el('input');
+      const id = 'search-' + ++this.serial;
+      input.id = id; input.dataset.picker = key; input.value = selectedText;
+      input.autocomplete = 'off'; input.placeholder = 'Suchen …';
+      input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list');
+      input.setAttribute('aria-controls', id + '-list'); input.setAttribute('aria-expanded', 'false');
+      const caption = el('label', '', label); caption.htmlFor = id;
+      const list = el('div', 'choices'); list.id = id + '-list';
+      list.setAttribute('role','listbox'); list.setAttribute('aria-label',label); list.hidden = true;
+      let active = -1;
+      let matches: Choice[] = [];
+      const close = () => {
+        list.hidden = true; list.replaceChildren(); input.value = selectedText; active = -1;
+        input.removeAttribute('aria-activedescendant'); input.setAttribute('aria-expanded', 'false');
+      };
+      const choose = (value:string) => { close(); apply(value); };
+      const search = (query: string) => {
+        const terms = query.toLocaleLowerCase('de').trim().split(/\s+/);
+        matches = choices().filter(choice => {
+          const text = (choice.key + ' ' + choice.name + ' ' + (choice.search ?? '')).toLocaleLowerCase('de');
+          return terms.every(term => text.includes(term));
+        }).slice(0,60);
+        active = -1; list.replaceChildren();
+        input.removeAttribute('aria-activedescendant'); input.setAttribute('aria-expanded', 'true'); list.hidden = false;
+        matches.forEach((choice,index) => {
+          const option = el('div', '', choice.name === choice.key ? choice.key : choice.name + ' · ' + choice.key);
+          option.id = id + '-o-' + index; option.dataset.value = choice.key;
+          option.setAttribute('role','option'); option.setAttribute('aria-selected','false');
+          option.addEventListener('mousedown', event => event.preventDefault());
+          option.addEventListener('click', () => choose(choice.key));
+          list.append(option);
+        });
+        if (!matches.length) list.append(el('div', 'empty', 'Keine passenden Einträge'));
+      };
+      input.addEventListener('focus', () => {
+        if (this.restoringFocus) return;
+        input.select(); search('');
+      });
+      input.addEventListener('click', () => { if (list.hidden) search(''); });
+      input.addEventListener('input', () => search(input.value));
+      input.addEventListener('blur', close);
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }
+        if (event.key === 'Enter') {
+          if (list.hidden) return;
+          event.preventDefault();
+          if (active >= 0 || matches.length === 1) choose(matches[Math.max(0,active)].key);
+          return;
+        }
+        if (!['ArrowDown','ArrowUp'].includes(event.key)) return;
+        event.preventDefault();
+        if (list.hidden) search('');
+        if (!matches.length) return;
+        list.children[active]?.setAttribute('aria-selected','false');
+        active = event.key === 'ArrowDown' ? Math.min(matches.length - 1,active + 1) :
+          active < 0 ? matches.length - 1 : Math.max(0,active - 1);
+        const option = list.children[active];
+        option.setAttribute('aria-selected','true'); input.setAttribute('aria-activedescendant',option.id);
+        option.scrollIntoView({block:'nearest'});
+      });
+      row.append(input);
+      if (clear && current) {
+        const remove = this.action('clear', '×', () => choose(''));
+        remove.setAttribute('aria-label', label + ' – Zuordnung entfernen'); row.append(remove);
+      }
+      wrap.append(caption,row,list);
+      return wrap;
+    }
+
+    private entityChoice(id: string): Choice {
+      const friendly = this.ha?.states[id]?.attributes.friendly_name;
+      return {key:id,name:typeof friendly === 'string' ? friendly : id};
+    }
+
+    private scope(device: Device): Scope {
+      const smoke = device.entities.smoke;
+      return {smoke, deviceId:device.registry_id || this.ha?.entities?.[smoke || '']?.device_id || undefined};
+    }
+
+    private mergeDetected(device: Device, result: Device['entities']) {
+      device.entities = {...result, ...device.entities};
+    }
+
+    private selectDevice(device: Device, key: string) {
+      const h = this.source;
+      const chosen = deviceChoices(h).find(choice => choice.key === key);
+      if (!chosen) return;
+      const prior = this.scope(device);
+      const same = (chosen.deviceId && prior.deviceId === chosen.deviceId) ||
+        (chosen.smoke && chosen.smoke === prior.smoke);
+      if (!same && (Object.keys(device.entities).length || device.availability)) {
+        if (!window.confirm('Gerät wechseln und die bisherigen Entitätszuordnungen dieses Melders ersetzen?')) return;
+        device.entities = {};
+        delete device.availability;
+      }
+      device.registry_id = chosen.deviceId;
+      if (!device.name || device.name === 'Rauchmelder') device.name = chosen.name;
+      this.mergeDetected(device, discover(h,chosen).entities);
+      this.save();
+    }
+
+    private addDevice() {
+      const id = this.newId();
+      this.c.devices.push({id, name:'Rauchmelder', x:50, y:50, entities:{}, group_enabled:true});
+      this.open.set('devices',true); this.open.set('mapping-' + id,true);
+      this.save();
+      const field = this.root.querySelector<HTMLElement>('[data-device-id="' + id + '"] [data-picker=device]');
+      field?.focus();
+    }
+
+    private deviceForm(device: Device, index: number, h: Hass | undefined) {
+      const node = el('fieldset', 'section-body device'); node.dataset.deviceId = device.id;
+      const scope = this.scope(device);
+      const currentKey = scope.deviceId || scope.smoke || '';
+      const reportedName = scope.deviceId && h?.devices?.[scope.deviceId];
+      const currentName = reportedName && (reportedName.name_by_user || reportedName.name);
+      const devicePicker = this.picker('Gerät suchen', 'device', currentKey, currentName || currentKey,
+        () => deviceChoices(this.source).map(choice => ({...choice, search:choice.smoke})),
+        value => this.selectDevice(device,value), false);
+      const name = this.field('Anzeigename', 'name', device.name, v => {
+        device.name = v.trim() || 'Rauchmelder'; this.save();
+      });
+      node.append(el('legend','',device.name),devicePicker,name);
+      const assigned = Object.keys(device.entities).length;
+      const detected = discover(h,scope);
+      const actions = el('div','tools');
+      const move = (offset:number) => {
+        const devices = this.c.devices;
+        [devices[index],devices[index+offset]] = [devices[index+offset],devices[index]];
+        this.save();
+      };
+      actions.append(
+        this.action('rediscover','Fehlende Entitäten erneut erkennen', () => {
+          this.mergeDetected(device,discover(this.source,this.scope(device)).entities); this.save();
+        }, !currentKey),
+        this.action('move-up','Nach oben',()=>move(-1),index===0),
+        this.action('move-down','Nach unten',()=>move(1),index===this.c.devices.length-1),
+        this.action('remove-device','Melder entfernen',()=>{
+          this.c.devices.splice(index,1);
+          for (const room of this.c.rooms) if (room.device_id === device.id) delete room.device_id;
+          this.advanced.delete(device.id);
+          this.save();
+        })
+      );
+      const details = el('details');
+      const mapKey = 'mapping-' + device.id;
+      details.dataset.mappings = '';
+      details.open = this.open.get(mapKey) ?? (index === 0);
+      details.addEventListener('toggle', () => { if (details.isConnected) this.open.set(mapKey,details.open); });
+      const mappings = el('div','mapping');
+      const count = el('p','status',Object.keys(detected.entities).length + '/15 Entitäten eindeutig erkannt');
+      count.setAttribute('role','status');
+      const all = this.check('Erweiterte Suche in anderen Geräten', 'advanced', this.advanced.has(device.id), enabled => {
+        if (enabled) this.advanced.add(device.id); else this.advanced.delete(device.id);
+        this.draw();
+      });
+      const grid = el('div','grid');
+      for (const field of profileFields) {
+        const id = device.entities[field] || '';
+        const label = field === 'smoke' ? 'Rauchentität (Pflichtfeld)' : fields[field];
+        const picker = this.picker(label,field,id,id,() => {
+          const candidates = fieldCandidates(this.source,field,this.scope(device),this.advanced.has(device.id));
+          return candidates.map(item => this.entityChoice(item));
+        }, value => {
+          if (value) device.entities[field] = value; else delete device.entities[field];
+          if (field === 'smoke' && value && !device.registry_id) {
+            const regId = this.ha?.entities?.[value]?.device_id;
+            if (regId) device.registry_id = regId;
+            this.mergeDetected(device, discover(this.source,this.scope(device)).entities);
+          }
+          this.save();
+        });
+        const status = id ? (h?.states[id] ? '' : 'Aktuell nicht verfügbar') :
+          detected.ambiguous.includes(field) ? 'Mehrdeutig – bitte auswählen' :
+          field === 'smoke' ? 'Pflichtzuordnung fehlt' : 'Nicht zugeordnet';
+        if (status) picker.append(el('small','hint',status));
+        grid.append(picker);
+      }
+      const availability = device.availability || '';
+      grid.append(this.picker('Verfügbarkeit (optional, Ein = erreichbar)','availability',availability,availability,
+        () => Object.keys(this.ha?.states || {}).filter(id => entityId(id,'binary_sensor') &&
+          (!scope.deviceId || this.advanced.has(device.id) || this.source?.entities?.[id]?.device_id === scope.deviceId))
+          .map(id => this.entityChoice(id)),
+        value => { device.availability = value || undefined; this.save(); }));
+      mappings.append(count,all,grid);
+      details.append(el('summary','','Entitätszuordnungen (' + assigned + '/15)'),mappings);
+      node.append(details,actions);
+      return node;
+    }
+
+    private numeric(key: 'desktop_width'|'desktop_font'|'desktop_tile_width'|'mobile_font'|'battery_warning'|'max_age_minutes',
+                    label:string,min:number,max:number) {
+      return this.field(label,key,String(this.c[key]),v=>{ this.c[key] = Number(v); this.save(); },[min,max]);
+    }
+
+    private select(label: string, key: string, current: string, options: Choice[], apply: (v:string)=>void) {
+      const wrap = el('label','field');
+      const dropdown = el('select');
+      dropdown.dataset.input=key;
+      for (const choice of options) {
+        const option = el('option','',choice.name); option.value = choice.key; dropdown.append(option);
+      }
+      dropdown.value = current;
+      dropdown.addEventListener('change',()=>apply(dropdown.value));
+      wrap.append(el('span','',label),dropdown);
+      return wrap;
+    }
+
+    private positions() {
+      const preview = el('div','position-preview');
+      const img = el('img'); img.alt = 'Positionsvorschau'; img.src = this.c.house_image || assets.house;
+      img.referrerPolicy = 'no-referrer';
+      img.draggable = false;
+      if (!this.c.house_image) { img.width = 1672; img.height = 941; }
+      img.addEventListener('error', () => {
+        if (this.c.house_image && img.getAttribute('src') === this.c.house_image) {
+          img.src = assets.house;
+          preview.after(el('p','hint','Eigenes Bild nicht verfügbar. Die Vorschau zeigt das Standardhaus.'));
+        }
+      });
+      preview.append(img);
+      const switcher = el('div','tools');
+      for (const [mode,label] of [['desktop','Desktop'],['mobile','Handy']]) {
+        const control = this.action('position-mode',label,()=>{ this.mobile = mode==='mobile'; this.draw(); });
+        control.dataset.positionMode = mode;
+        control.setAttribute('aria-pressed',String(this.mobile === (mode==='mobile'))); switcher.append(control);
+      }
+      const controls = el('div','grid');
+      const all = [
+        ...this.c.rooms.map(item=>({item,kind:'room'})),
+        ...this.c.devices.map(item=>({item,kind:'device'}))
+      ];
+      let drag: { id: number; pin: HTMLElement; dx: number; dy: number; finish: (commit: boolean) => void } | undefined;
+      preview.addEventListener('pointermove', event => {
+        if (drag?.id !== event.pointerId) return;
+        const rect = preview.getBoundingClientRect();
+        const clamp = (percent: number) => Math.min(100, Math.max(0, percent));
+        drag.pin.style.left = clamp((event.clientX - rect.left - drag.dx) / rect.width * 100) + '%';
+        drag.pin.style.top = clamp((event.clientY - rect.top - drag.dy) / rect.height * 100) + '%';
+      });
+      const endDrag = (event: PointerEvent, commit: boolean) => {
+        if (drag?.id !== event.pointerId) return;
+        const { finish } = drag;
+        drag = undefined;
+        if (preview.hasPointerCapture(event.pointerId)) preview.releasePointerCapture(event.pointerId);
+        finish(commit);
+      };
+      preview.addEventListener('pointerup', event => endDrag(event, true));
+      preview.addEventListener('pointercancel', event => endDrag(event, false));
+      preview.addEventListener('lostpointercapture', event => {
+        if (!event.buttons) endDrag(event, false);
+      });
+      for (const {item,kind} of all) {
+        const keyX = this.mobile ? 'mobile_x' : 'x';
+        const keyY = this.mobile ? 'mobile_y' : 'y';
+        const x = item[keyX] ?? item.x, y = item[keyY] ?? item.y;
+        const pin = this.action('position-pin',item.name,()=>{});
+        pin.className = 'pin'; pin.dataset.pinId=item.id; pin.dataset.kind=kind;
+        pin.setAttribute('aria-label', (kind === 'room' ? 'Raum ' : 'Melder ') + item.name + ' positionieren');
+        pin.style.left = x + '%'; pin.style.top = y + '%';
+        if (kind === 'device') {
+          const thumbnail = el('img');
+          thumbnail.src = assets.ceiling; thumbnail.alt = ''; thumbnail.draggable = false;
+          pin.prepend(thumbnail);
+        }
+        pin.addEventListener('pointerdown', event => {
+          if (drag || !event.isPrimary || event.button !== 0) return;
+          // Changing focus can commit a form edit and redraw the preview.
+          event.preventDefault();
+          const rect = preview.getBoundingClientRect();
+          drag = {
+            id: event.pointerId, pin,
+            dx: event.clientX - rect.left - x / 100 * rect.width,
+            dy: event.clientY - rect.top - y / 100 * rect.height,
+            finish: commit => {
+              const nextX = Math.round(parseFloat(pin.style.left) * 10) / 10;
+              const nextY = Math.round(parseFloat(pin.style.top) * 10) / 10;
+              if (!commit) {
+                pin.style.left = x + '%';
+                pin.style.top = y + '%';
+                return;
+              }
+              if (nextX === x && nextY === y) return;
+              item[keyX] = nextX;
+              item[keyY] = nextY;
+              this.save();
+            }
+          };
+          preview.setPointerCapture(event.pointerId);
+        });
+        const row = el('div','coordinates'); row.dataset.positionFor = item.id;
+        row.append(el('h4','',(kind==='room'?'Raum · ':'Melder · ') + item.name));
+        for (const axis of ['x','y'] as const) {
+          const key = axis==='x' ? keyX : keyY;
+          const field = this.field(axis.toUpperCase() + ' (%)',key,String(item[key] ?? item[axis]),v=>{
+            item[key] = Number(v); this.save();
+          },[0,100,0.1]);
+          field.querySelector('input')!.dataset.axis=axis; row.append(field);
+        }
+        pin.addEventListener('click',()=>row.querySelector('input')?.focus());
+        preview.append(pin); controls.append(row);
+      }
+      const rooms = el('div','section-body');
+      for (const room of this.c.rooms) {
+        const row = el('div','room'); row.dataset.roomId = room.id;
+        row.append(this.field('Raumname','room-name',room.name,v=>{room.name=v.trim() || 'Raum';this.save();}),
+          this.select('Verknüpfter Melder','room-device',room.device_id || '',[
+            {key:'',name:'Raum ohne Melder'}, ...this.c.devices.map(d=>({key:d.id,name:d.name}))
+          ],v=>{room.device_id = v || undefined;this.save();}),
+          this.action('remove-room','Raum entfernen',()=>{this.c.rooms=this.c.rooms.filter(item=>item.id!==room.id);this.save();}));
+        rooms.append(row);
+      }
+      return this.section('positions','Haus und Raumpositionen',
+        this.field('Eigenes lokales Hausbild (optional)','house_image',this.c.house_image,v=>{
+          if (v.trim() && !localImage(v.trim())) {
+            const input=this.root.querySelector<HTMLInputElement>('[data-input=house_image]');
+            input?.setCustomValidity('Lokalen Bildpfad unter /local/ oder /api/image/serve/ eingeben.');
+            input?.reportValidity();
+            input?.addEventListener('input',()=>input.setCustomValidity(''),{once:true});
+            return;
+          }
+          this.c.house_image = localImage(v.trim());this.save();
+        }),el('p','hint','Bildpfade unter /local/ können ohne Anmeldung erreichbar sein.'),
+        switcher,preview,controls,rooms,this.action('add-room','Raum hinzufügen',()=>{
+          this.c.rooms.push({id:this.newId(),name:'Raum',x:50,y:50}); this.save();
+        }));
+    }
+
+    private draw() {
+      if (!this.isConnected) return;
+      const active = this.root.activeElement as HTMLElement | null;
+      const focusControls = 'input,button,select,summary';
+      const focusIndex = active ? Array.from(this.root.querySelectorAll(focusControls)).indexOf(active) : -1;
+      const style = el('style'); style.textContent = editorCss;
+      const form = el('div','form');
+      const h = this.source;
+      const devices = this.section('devices','Rauchmelder',
+        this.action('add-device','Rauchmelder hinzufügen',()=>this.addDevice()),
+        ...this.c.devices.map((device,index)=>this.deviceForm(device,index,h)));
+      const general = this.section('general','Allgemein',
+        this.field('Titel','title',this.c.title,v=>{this.c.title=v;this.save();}),
+        this.check('Statusanimationen anzeigen','animations',this.c.animations,v=>{this.c.animations=v;this.save();}));
+      const desktop = this.section('desktop','Darstellung Desktop',
+        this.numeric('desktop_width','Maximale Breite (px)',900,3200),
+        this.numeric('desktop_font','Schriftgröße (%)',80,150),
+        this.numeric('desktop_tile_width','Kachelbreite (px)',160,320));
+      const mobile = this.section('mobile','Darstellung Handy',
+        this.numeric('mobile_font','Schriftgröße (%)',80,150),
+        this.select('Kachelspalten','mobile_columns',String(this.c.mobile_columns),
+          [{key:'1',name:'Eine Spalte'},{key:'2',name:'Zwei Spalten'}],v=>{
+            this.c.mobile_columns=v==='2'?2:1; this.save();
+          }),
+        this.check('Kompakte Gerätekacheln','mobile_compact',this.c.mobile_compact,v=>{this.c.mobile_compact=v;this.save();}));
+      const thresholds = this.section('warnings','Warnschwellen und Erreichbarkeit',
+        this.numeric('battery_warning','Batteriewarnung bis (%)',0,100),
+        this.numeric('max_age_minutes','Maximalalter der letzten Meldung in Minuten (0 = aus)',0,10080));
+      const panel = this.c.alarm_panel || '';
+      const alarm = this.section('alarm','Alarm und Sirene',
+        this.check('Manuelle Sirenenbefehle erlauben','controls',this.c.controls,v=>{this.c.controls=v;this.save();}),
+        this.picker('Alarmzentrale (optional)','alarm_panel',panel,panel,()=>
+          Object.keys(this.ha?.states || {}).filter(id=>entityId(id,'alarm_control_panel')).map(id=>this.entityChoice(id)),
+          v=>{this.c.alarm_panel=v || undefined;this.save();}),
+        this.check('Bedienung der Alarmzentrale über Home Assistant erlauben','panel_controls',this.c.panel_controls,
+          v=>{this.c.panel_controls=v;this.save();}),
+        ...this.c.devices.map(device=>this.check(device.name + ' in Sammelbefehle einbeziehen','group-enabled',
+          device.group_enabled !== false,v=>{device.group_enabled=v;this.save();})));
+      form.append(devices,general,desktop,mobile,this.positions(),thresholds,alarm);
+      this.root.replaceChildren(style,form);
+      const next = this.root.querySelectorAll<HTMLElement>(focusControls)[focusIndex];
+      if (active && next && next.tagName === active.tagName &&
+          next.dataset.input === active.dataset.input && next.dataset.picker === active.dataset.picker &&
+          next.dataset.action === active.dataset.action) {
+        this.restoringFocus=true;
+        next.focus({preventScroll:true});
+        this.restoringFocus=false;
+      }
+    }
   }
- }
 }

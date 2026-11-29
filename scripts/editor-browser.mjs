@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+
+// A standalone HA-shaped fixture. All device membership and states are synthetic.
+function mountEditor() {
+  const host = document.querySelector('#fixture');
+  host.replaceChildren();
+  host.style.width = '100%';
+  const editor = document.createElement('rauchmelder-card-editor');
+  const root = editor.shadowRoot;
+  const builtIn = {
+    binary_sensor: ['smoke'],
+    select: ['alarm', 'sensitivity'],
+    sensor: ['aqi', 'battery', 'eco2', 'humidity', 'illuminance', 'last_seen', 'linkquality', 'siren_state', 'temperature'],
+    switch: ['heartbeat', 'pre_alarm', 'self_test']
+  };
+  const hass = {
+    states: {}, entities: {}, devices: {},
+    callService() { throw new Error('The editor must not send service commands'); }
+  };
+  const device = (id, name) => {
+    hass.devices[id] = { id, name, name_by_user: name };
+  };
+  const entity = (deviceId, id, field, attributes = {}) => {
+    hass.entities[id] = {
+      device_id: deviceId, entity_id: id, platform: 'mqtt',
+      unique_id: deviceId + '_' + field, translation_key: field,
+      original_name: field
+    };
+    hass.states[id] = { entity_id: id, state: 'off', attributes: { friendly_name: id, ...attributes } };
+  };
+  device('demo-reg-full', 'Demo vollständiges Gerät');
+  device('demo-reg-partial', 'Demo Teilprofil');
+  for (const [domain, fields] of Object.entries(builtIn)) {
+    for (const field of fields) {
+      const attrs = field === 'smoke' ? { device_class: 'smoke' } : {};
+      const full = field === 'temperature' ? 'sensor.demo_renamed_reading' : domain + '.demo_full_' + field;
+      entity('demo-reg-full', full, field, attrs);
+      if (field !== 'eco2') entity('demo-reg-partial', domain + '.demo_partial_' + field, field, attrs);
+    }
+  }
+  entity('demo-reg-partial', 'sensor.demo_partial_second_temperature', 'temperature');
+  entity('demo-reg-full', 'sensor.demo_manual_value', 'other', { friendly_name: 'Demo Ersatzmessung' });
+  for (let i = 0; i < 640; i++) {
+    const id = 'demo-unrelated-' + i;
+    device(id, 'Demo Fremdgerät ' + i);
+    entity(id, 'sensor.demo_unrelated_' + i + '_temperature', 'temperature');
+  }
+  let config = {
+    type: 'custom:rauchmelder-card',
+    devices: [{
+      id: 'demo-existing', name: 'Demo Bestand', x: 24, y: 38,
+      entities: { smoke: 'binary_sensor.demo_existing_smoke' }
+    }]
+  };
+  let edits = 0;
+  host.addEventListener('config-changed', event => {
+    if (!event.bubbles || !event.composed) throw new Error('config-changed must bubble and cross shadow roots');
+    config = structuredClone(event.detail.config);
+    edits++;
+  });
+  editor.setConfig(config);
+  editor.hass = hass;
+  host.append(editor);
+
+  function get(selector, parent = root) {
+    const node = parent.querySelector(selector);
+    if (!node) throw new Error('Editor control missing: ' + selector);
+    const parents = [];
+    for (let p = node.parentElement; p; p = p.parentElement) {
+      if (p.tagName === 'DETAILS' && !p.open) parents.unshift(p);
+    }
+    for (const p of parents) p.querySelector('summary')?.click();
+    return node;
+  }
+  const item = id => get('[data-device-id="' + CSS.escape(id) + '"]');
+  const action = (name, parent) => get('[data-action="' + name + '"]', parent).click();
+  const fill = (input, value) => {
+    input.focus();
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  function search(parent, name, text) {
+    const input = get('input[role=combobox][data-picker="' + name + '"]', parent);
+    input.focus();
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const list = root.getElementById(input.getAttribute('aria-controls'));
+    if (!list) throw new Error('Missing associated combobox results');
+    const options = [...list.querySelectorAll('[role=option]')];
+    return { input, options };
+  }
+  function choose(parent, name, text) {
+    const { input, options } = search(parent, name, text);
+    if (options.length !== 1) throw new Error('Expected one picker result for ' + name + ', found ' + options.length);
+    for (const key of ['ArrowDown', 'Enter']) {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    }
+  }
+
+  window.editorTest = {
+    editor, root, hass, get, item, action, fill, search, choose,
+    get config() { return config; },
+    get edits() { return edits; }
+  };
+}
+
+export async function testEditor(page) {
+  await page.viewport(1024, 800);
+  await page.evaluate(mountEditor);
+  const setup = await page.evaluate(() => {
+    const t = window.editorTest;
+    t.action('add-device');
+    const added = t.config.devices.at(-1);
+    t.fullId = added.id;
+    const existing = t.config.devices[0];
+    const { options } = t.search(t.item(added.id), 'device', 'demo-reg-full');
+    const canFindById = options.length === 1;
+    t.choose(t.item(added.id), 'device', 'vollständiges Gerät');
+    const selected = t.config.devices.find(d => d.id === added.id);
+    return {
+      canFindById, id: existing.id, name: existing.name, position: [existing.x, existing.y],
+      smoke: existing.entities.smoke, stable: selected.id === added.id,
+      total: Object.keys(selected.entities).length, registry: selected.registry_id,
+      renamed: selected.entities.temperature, reports: t.item(added.id).textContent
+    };
+  });
+  assert.ok(setup.canFindById && setup.stable, 'Device ID search and stable configured ID');
+  assert.equal(setup.id, 'demo-existing');
+  assert.equal(setup.name, 'Demo Bestand');
+  assert.equal(setup.smoke, 'binary_sensor.demo_existing_smoke');
+  assert.deepEqual(setup.position, [24, 38]);
+  assert.equal(setup.total, 15);
+  assert.equal(setup.registry, 'demo-reg-full');
+  assert.equal(setup.renamed, 'sensor.demo_renamed_reading');
+  assert.match(setup.reports, /15\s*\/\s*15/);
+
+  const corrected = await page.evaluate(() => {
+    const t = window.editorTest;
+    const item = () => t.item(t.fullId);
+    const unrelated = t.search(item(), 'temperature', 'demo_unrelated_500').options.length;
+    t.choose(item(), 'temperature', 'Ersatzmessung');
+    t.action('rediscover', item());
+    t.fill(t.get('[data-input=name]', item()), 'Demo Testmelder');
+    t.editor.setConfig(structuredClone(t.config));
+    const saved = t.config.devices.find(d => d.id === t.fullId);
+    const advanced = t.get('[data-action=advanced]', item());
+    advanced.click();
+    const broad = t.search(item(), 'temperature', 'demo_unrelated_500').options.length;
+    return { unrelated, broad, name: saved.name, entity: saved.entities.temperature };
+  });
+  assert.equal(corrected.unrelated, 0, 'Default scope excludes foreign devices');
+  assert.equal(corrected.broad, 1, 'Explicitly expanded search can find a foreign sensor');
+  assert.equal(corrected.entity, 'sensor.demo_manual_value', 'Manual mapping survives rediscovery');
+  assert.equal(corrected.name, 'Demo Testmelder');
+
+  const partial = await page.evaluate(() => {
+    const t = window.editorTest;
+    t.action('add-device');
+    const id = t.config.devices.at(-1).id;
+    t.choose(t.item(id), 'device', 'Teilprofil');
+    const mapped = t.config.devices.find(d => d.id === id);
+    const warnings = t.item(id).textContent;
+    t.action('move-up', t.item(id));
+    const order = t.config.devices.map(d => d.id);
+    t.action('remove-device', t.item(id));
+    return { id, full: t.fullId, warnings, temperature: mapped.entities.temperature ?? null,
+      eco2: mapped.entities.eco2 ?? null, order, kept: t.config.devices.map(d => d.id) };
+  });
+  assert.equal(partial.temperature, null, 'Ambiguous temperature is left for selection');
+  assert.equal(partial.eco2, null, 'Missing field remains unset');
+  assert.match(partial.warnings, /mehrdeutig/i);
+  assert.deepEqual(partial.order, ['demo-existing', partial.id, partial.full]);
+  assert.deepEqual(partial.kept, ['demo-existing', partial.full]);
+
+  const drag = await page.evaluate(async () => {
+    const t = window.editorTest;
+    t.action('add-room');
+    t.roomId = t.config.rooms.at(-1).id;
+    const roomField = t.get('[data-position-for="' + t.roomId + '"]');
+    t.fill(t.get('[data-axis=x]', roomField), '35');
+    t.fill(t.get('[data-axis=y]', t.get('[data-position-for="' + t.roomId + '"]')), '30');
+    const room = t.config.rooms.find(r => r.id === t.roomId);
+    const pin = t.get('[data-pin-id="' + t.roomId + '"]');
+    pin.scrollIntoView({ block: 'center' });
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const rect = pin.getBoundingClientRect();
+    const img = t.get('.position-preview > img');
+    await img.decode();
+    return { start: [rect.left + rect.width / 2, rect.top + rect.height / 2], room: [room.x, room.y],
+      natural: [img.naturalWidth, img.naturalHeight] };
+  });
+  assert.deepEqual(drag.room, [35, 30]);
+  assert.deepEqual(drag.natural, [1672, 941], 'Built-in preview is the full house cutaway');
+  const [x, y] = drag.start;
+  await page.mouse('mousePressed', { x, y, button: 'left', buttons: 1, clickCount: 1 });
+  await page.mouse('mouseMoved', { x: x + 45, y: y + 25, buttons: 1 });
+  await page.mouse('mouseReleased', { x: x + 45, y: y + 25, button: 'left', clickCount: 1 });
+  await page.idle();
+
+  const placement = await page.evaluate(() => {
+    const t = window.editorTest;
+    const room = () => t.config.rooms.find(r => r.id === t.roomId);
+    const desktop = [room().x, room().y];
+    t.get('[data-position-mode=mobile]').click();
+    const form = t.get('[data-position-for="' + t.roomId + '"]');
+    t.fill(t.get('[data-axis=x]', form), '73');
+    t.editor.setConfig(structuredClone(t.config));
+    return { desktop, retained: [room().x, room().y], mobile: room().mobile_x,
+      devices: t.config.devices.length, mapped: t.config.devices.find(d => d.id === t.fullId).entities.temperature,
+      roomHasNoDetector: !room().device_id, edits: t.edits };
+  });
+  assert.ok(placement.desktop[0] > 35 && placement.desktop[1] > 30, 'Actual pointer drag moves the room overlay');
+  assert.deepEqual(placement.retained, placement.desktop);
+  assert.equal(placement.mobile, 73);
+  assert.equal(placement.devices, 2);
+  assert.ok(placement.roomHasNoDetector);
+  assert.equal(placement.mapped, 'sensor.demo_manual_value');
+  assert.ok(placement.edits > 8);
+  await page.viewport(390, 844);
+  await page.idle();
+  const narrow = await page.evaluate(() => {
+    const t = window.editorTest;
+    const { input, options } = t.search(t.item(t.fullId), 'temperature', 'Ersatzmessung');
+    t.editor.setConfig(structuredClone(t.config));
+    const focused = t.root.activeElement === input;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return {
+      focused, found: options.length, closed: input.getAttribute('aria-expanded') === 'false',
+      width: t.editor.clientWidth, content: t.editor.scrollWidth
+    };
+  });
+  assert.ok(narrow.focused && narrow.closed, 'Parent configuration echo keeps keyboard focus and Escape dismisses search');
+  assert.equal(narrow.found, 1);
+  assert.ok(narrow.width <= 390 && narrow.content <= narrow.width + 1, 'Editor fits a narrow dashboard');
+  await page.evaluate(() => {
+    window.editorTest.editor.remove();
+    delete window.editorTest;
+  });
+  console.log('Editor: device search, registry recognition, ambiguous and missing fields, manual corrections, order, positions and drag-and-drop passed.');
+}

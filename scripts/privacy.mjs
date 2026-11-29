@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { artwork, sha256, verifyArtwork } from './assets.mjs';
 
 class PrivacyError extends Error {}
 
@@ -8,6 +9,31 @@ const git = args => execFileSync('git', args, {
   maxBuffer: 32 * 1024 * 1024
 });
 const allow = /^(?:\.gitignore|\.gitattributes|AGENTS\.md|SPEC\.md|README\.md|LICENSE|SECURITY\.md|package(?:-lock)?\.json|tsconfig\.json|hacs\.json|src\/[a-z-]+\.ts|dist\/rauchmelder-card\.js|scripts\/[a-z-]+\.mjs|tests\/[a-z.-]+\.mjs|docs\/[a-z-]+\.md|examples\/[a-z-]+\.yaml|\.github\/workflows\/[a-z-]+\.yml)$/;
+const artworkByPath = new Map(artwork.map(item => [item.path, item]));
+const screenshotPath = 'docs/dashboard.png';
+const screenshotDigest = '9102e0048c1230cdd093328a4e6ab4b2de4fc5940adf0f8193880969d851d42f';
+
+function allowedPath(path) {
+  return allow.test(path) || artworkByPath.has(path) || path === screenshotPath;
+}
+
+function inspectScreenshot(bytes) {
+  if (sha256(bytes) !== screenshotDigest || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+    throw new PrivacyError('Unreviewed screenshot');
+  }
+  const allowedChunks = new Set(['IHDR', 'IDAT', 'IEND', 'sRGB', 'gAMA', 'cHRM']);
+  let offset = 8;
+  while (offset < bytes.length) {
+    const size = bytes.readUInt32BE(offset);
+    const kind = bytes.toString('ascii', offset + 4, offset + 8);
+    if (!allowedChunks.has(kind)) throw new PrivacyError('Unexpected screenshot metadata');
+    offset += size + 12;
+    if (offset > bytes.length || (kind === 'IEND' && offset !== bytes.length)) {
+      throw new PrivacyError('Invalid screenshot data');
+    }
+  }
+}
+
 const allowedDomains = new Set(['users.noreply.github.com', 'example.com', 'example.org', 'example.net', 'invalid']);
 const rules = [
   ['private key', /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/],
@@ -17,7 +43,8 @@ const rules = [
   ['private hostname', /https?:\/\/[a-z0-9.-]+\.(?:local|internal|lan|home\.arpa)\b/i],
   ['MAC address', /\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b/],
   ['local user path', /(?:\/home\/|\/Users\/|[A-Za-z]:\\Users\\)[^\s/\\]+/],
-  ['embedded image', /data:image\/[a-z+.-]+[;,][A-Za-z0-9+/=]{100,}/i],
+  ['embedded binary image', /data:image\/[a-z+.-]+[;,][A-Za-z0-9+/=]{100,}/i],
+  ['embedded image', /data:image\/[a-z0-9+.-]+(?:;base64)?,[A-Za-z0-9+/%=]{4,}/i],
   ['source map reference', /[#@]\s+sourceMappingURL\s*=/],
   ['secret assignment', /\b(?:password|client_secret|api_key|access_token)\s*[:=]\s*["'][^"'\n]{8,}["']/i]
 ];
@@ -34,10 +61,23 @@ function inspectText(text) {
 }
 
 function inspectFile(path, bytes) {
+  const asset = artworkByPath.get(path);
+  if (asset) return verifyArtwork(asset, bytes);
+  if (path === screenshotPath) return inspectScreenshot(bytes);
   if (!allow.test(path) || bytes.includes(0)) throw new PrivacyError('Unexpected path or binary file');
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  let text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  if (path === 'dist/rauchmelder-card.js') {
+    // Remove only exact, previously reviewed image bytes from the text scan.
+    text = text.replace(/(["'])data:image\/webp;base64,([A-Za-z0-9+/]+={0,2})\1/g, (match, quote, payload) => {
+      const image = Buffer.from(payload, 'base64');
+      if (image.toString('base64') !== payload || !artwork.some(item => item.digest === sha256(image))) {
+        throw new PrivacyError('Unapproved embedded image');
+      }
+      return quote + quote;
+    });
+  }
   inspectText(text);
-  if (/^(?:src|dist|examples|tests)\//.test(path)) {
+  if (/^(?:src|dist|examples|tests|scripts)\//.test(path)) {
     for (const match of text.matchAll(/\b(?:sensor|binary_sensor|switch|select|alarm_control_panel)\.([a-z0-9_]+)\b/g)) {
       if (!match[1].startsWith('demo_')) throw new PrivacyError('Non-demo entity identifier');
     }
@@ -65,7 +105,7 @@ function gitEntries(args) {
     const separator = entry.indexOf('\t');
     const path = entry.slice(separator + 1);
     const parts = entry.slice(0, separator).split(' ');
-    if (!allow.test(path) || !['100644', '100755'].includes(parts[0])) {
+    if (!allowedPath(path) || !['100644', '100755'].includes(parts[0])) {
       throw new PrivacyError('Unexpected path or file mode');
     }
     return { path, parts };
@@ -83,6 +123,23 @@ function approvedIdentity(name, email, owner) {
 function inspectHistory() {
   const owner = process.env.PUBLIC_GIT_NAME;
   if (!owner) throw new PrivacyError('PUBLIC_GIT_NAME must contain the approved public GitHub username');
+  for (const ref of git(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/tags']).toString().trim().split('\n').filter(Boolean)) {
+    inspectText(ref);
+    if (!ref.startsWith('refs/tags/')) continue;
+    const target = git(['rev-parse', ref + '^{}']).toString().trim();
+    if (git(['cat-file', '-t', target]).toString().trim() !== 'commit') throw new PrivacyError('Unexpected tag target');
+    let object = ref;
+    while (git(['cat-file', '-t', object]).toString().trim() === 'tag') {
+      const tag = git(['cat-file', 'tag', object]).toString();
+      const separator = tag.indexOf('\n\n');
+      const header = tag.slice(0, separator);
+      const tagger = /^tagger (.+) <([^>]+)> [0-9]+ [+-][0-9]{4}$/m.exec(header);
+      if (!tagger || !approvedIdentity(tagger[1], tagger[2], owner)) throw new PrivacyError('Unapproved Git tagger identity');
+      inspectText(/^tag (.+)$/m.exec(header)?.[1] ?? '');
+      inspectText(tag.slice(separator + 2));
+      object = /^object ([0-9a-f]+)$/m.exec(header)[1];
+    }
+  }
   const commits = git(['rev-list', '--all', 'HEAD']).toString().trim().split('\n');
   const scanned = new Set();
   for (const sha of commits) {
@@ -109,10 +166,15 @@ function inspectHistory() {
 try {
   const inGit = existsSync('.git');
   const entries = inGit ? gitEntries(['ls-files', '--stage', '-z']) : walk().map(path => ({ path }));
+  if (inGit) {
+    for (const path of git(['ls-files', '--others', '--exclude-standard', '-z']).toString().split('\0').filter(Boolean)) {
+      entries.push({ path });
+    }
+  }
   for (const { path, parts } of entries) {
     if (!lstatSync(path).isFile()) throw new PrivacyError('Unexpected symlink or special file');
     inspectFile(path, readFileSync(path));
-    if (inGit && process.argv.includes('--staged')) {
+    if (parts && process.argv.includes('--staged')) {
       const [, blob, stage] = parts;
       if (stage !== '0') throw new PrivacyError('Unmerged Git index entry');
       inspectFile(path, git(['cat-file', 'blob', blob]));

@@ -1,72 +1,126 @@
-import {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {spawn, spawnSync} from 'node:child_process';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {spawnSync,spawn} from 'node:child_process';
-import assert from 'node:assert/strict';
-const dir=mkdtempSync(join(tmpdir(),'smoke-card-test-'));
+import {setTimeout as delay} from 'node:timers/promises';
+import {testEditor} from './editor-browser.mjs';
+import {testCard} from './card-browser.mjs';
+
+const fixtureHtml = `<!doctype html><html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src data: 'self'; style-src 'unsafe-inline'; connect-src 'none'">
+<link rel="icon" href="data:,"><style>
+*{box-sizing:border-box}html,body{margin:0}body{background:#09141b;color:#edf4fa;font-family:system-ui,sans-serif}
+html.light{color-scheme:light;--card-background-color:white;--primary-text-color:#18242a;--secondary-text-color:#42515b;--divider-color:#88959b}
+html.dark{color-scheme:dark;--card-background-color:#16262f;--primary-text-color:white;--secondary-text-color:#bbccd5;--divider-color:#566e79}
+#fixture{width:100%;margin:auto}
+</style></head><body><main id="fixture"></main>
+<script type="module" src="/card.js"></script><script type="module" src="/fixture.js"></script></body></html>`;
+const files = new Map([
+  ['/', ['text/html; charset=utf-8', fixtureHtml]],
+  ['/card.js', ['text/javascript', readFileSync('dist/rauchmelder-card.js')]],
+  ['/fixture.js', ['text/javascript', readFileSync(new URL('./browser-fixture.mjs', import.meta.url))]],
+]);
+const server = createServer((req, res) => {
+  const entry = files.get(req.url);
+  if (!entry) { res.writeHead(404).end(); return; }
+  res.writeHead(200, {'Content-Type':entry[0]}).end(entry[1]);
+});
+const profile = mkdtempSync(join(tmpdir(), 'rauchmelder-test-'));
 let browser, socket;
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-try{
- const script=readFileSync('dist/rauchmelder-card.js','utf8');
- const test=String.raw`
- <script>
- const root=document.querySelector('#fixture');const result=document.querySelector('#result');
- const s=(state,attributes={})=>({state,attributes});
- const states={};const devices=Array.from({length:4},(_,i)=>{const id='demo_'+i;const entities={smoke:'binary_sensor.'+id+'_smoke',siren_state:'sensor.'+id+'_siren_state',battery:'sensor.'+id+'_battery',last_seen:'sensor.'+id+'_last_seen',temperature:'sensor.'+id+'_temperature'};states[entities.smoke]=s('off');states[entities.siren_state]=s('clear');states[entities.battery]=s('96',{unit_of_measurement:'%'});states[entities.last_seen]=s(new Date().toISOString());states[entities.temperature]=s('21.4',{unit_of_measurement:'°C'});return {id,name:'Demo '+i,x:15+i*23,y:50,entities};});
- const h={states,callService(){throw Error('unexpected service call')}};
- const assert=(x,m)=>{if(!x)throw Error(m)};
- const card=document.createElement('rauchmelder-card');root.append(card);card.setConfig({devices});card.hass=h;
- const delay=()=>new Promise(resolve=>setTimeout(resolve,100));
- (async()=>{try{await delay();const r=card.shadowRoot;
- assert(r.querySelector('.house-hint').previousElementSibling===r.querySelector('.house'),'house hint stays below markers');
- assert(r.querySelectorAll('.tile').length===4,'tiles');assert(r.querySelectorAll('.marker').length===4,'markers');
- assert(r.querySelector('.detail h2').textContent==='Demo 0','first selected');r.querySelectorAll('.marker')[2].click();assert(r.querySelector('.detail h2').textContent==='Demo 2','marker selection');
- states[devices[1].entities.smoke]=s('on');card.hass=h;assert(r.querySelectorAll('.marker')[1].dataset.status==='fire','alarm marker');assert(r.querySelector('.summary').dataset.status==='fire','global alarm');
- assert([...r.querySelectorAll('.action')].every(x=>x.disabled),'controls disabled by default');
- assert(r.querySelector('.details-extra').querySelectorAll('button').length===6,'additional entities');
- states[devices[1].entities.smoke]=s('off');
- h.entities={};
- for(const device of devices){
-   const entities=device.entities;
-   entities.self_test='switch.'+device.id+'_self_test';
-   states[entities.self_test]=s('off');
-   for(const id of Object.values(entities))h.entities[id]={device_id:device.id};
- }
- const calls=[];
- h.callService=async(domain,service,data)=>{
-   calls.push({domain,service,data});
-   card.setConfig({devices,controls:false});
- };
- card.setConfig({devices,controls:true});card.hass=h;
- const allTests=()=>r.querySelector('.alarm .action');
- assert(!allTests().disabled,'verified devices can request a self-test');
- window.confirm=()=>false;allTests().click();
- assert(calls.length===0,'cancelled confirmation sends no command');
- window.confirm=()=>true;allTests().click();await delay();
- assert(calls.length===1&&calls[0].domain==='switch'&&calls[0].service==='turn_on'&&calls[0].data.entity_id===devices[0].entities.self_test,'config change cancels remaining commands');
- root.style.width='390px';await delay();assert(r.querySelector('.upper').getBoundingClientRect().width<=390,'mobile layout');assert(root.scrollWidth<=392,'mobile horizontal overflow');
- const editor=document.createElement('rauchmelder-card-editor');root.append(editor);editor.setConfig({devices});editor.hass=h;assert(editor.shadowRoot.querySelectorAll('fieldset').length===4,'editor devices');let updated;editor.addEventListener('config-changed',e=>updated=e.detail.config);[...editor.shadowRoot.querySelectorAll('button')].find(x=>x.textContent.includes('Rauchmelder hinzufügen')).click();assert(updated.devices.length===5,'editor add device');
- card.remove();editor.remove();result.textContent='BROWSER_PASS';}catch(e){result.textContent='BROWSER_FAIL '+e.message;}})();
- </script>`;
- writeFileSync(join(dir,'index.html'),'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><div id="fixture" style="width:1440px"></div><pre id="result">PENDING</pre><script>'+script+'</script>'+test);
- const cmd=process.env.CHROME_BIN||['chromium','google-chrome','chromium-browser'].find(x=>spawnSync(x,['--version'],{stdio:'ignore'}).status===0);
- assert.ok(cmd,'Chromium or Chrome must be installed');
- const profile=join(dir,'profile');
- browser=spawn(cmd,['--headless','--disable-gpu','--no-sandbox','--disable-background-networking','--disable-dev-shm-usage','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
- const portFile=join(profile,'DevToolsActivePort');
- for(let i=0;i<100&&!existsSync(portFile);i++)await sleep(100);
- assert.ok(existsSync(portFile),'Chromium debugging port unavailable');
- const port=Number(readFileSync(portFile,'utf8').split('\n')[0]);
- const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
- const target=targets.find(t=>t.type==='page');assert.ok(target);
- socket=new WebSocket(target.webSocketDebuggerUrl);
- await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});
- let serial=0;
- const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial;const timer=setTimeout(()=>{socket.removeEventListener('message',handler);reject(Error('Browser command timed out'));},5000);function handler(event){const data=JSON.parse(event.data);if(data.id!==id)return;clearTimeout(timer);socket.removeEventListener('message',handler);if(data.error)reject(Error('Browser command failed'));else resolve(data.result);}socket.addEventListener('message',handler);socket.send(JSON.stringify({id,method,params}));});
- const frames=await send('Page.getFrameTree');
- await send('Emulation.setDeviceMetricsOverride',{width:1600,height:1000,deviceScaleFactor:1,mobile:false});
- await send('Page.setDocumentContent',{frameId:frames.frameTree.frame.id,html:readFileSync(join(dir,'index.html'),'utf8')});
- let result;
- for(let i=0;i<50;i++){await sleep(100);try{const r=await send('Runtime.evaluate',{expression:"document.querySelector('#result')?.textContent",returnByValue:true});result=r.result.value;if(result&&result!=='PENDING')break;}catch{}}
- assert.equal(result,'BROWSER_PASS');console.log('Chromium: desktop, mobile, selection, alarm states, command safeguards and editor passed (synthetic data).');
-}finally{socket?.close();if(browser&&browser.exitCode===null){browser.kill();await sleep(300);}rmSync(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});}
+try {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const executable = process.env.CHROME_BIN || ['chromium','google-chrome','chromium-browser'].find(cmd => spawnSync(cmd,['--version'],{stdio:'ignore'}).status === 0);
+  assert.ok(executable, 'Chromium or Chrome required');
+  browser = spawn(executable,['--headless','--no-sandbox','--disable-background-networking','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+  const portFile = join(profile,'DevToolsActivePort');
+  for (let i=0; i<100 && !existsSync(portFile); i++) await delay(100);
+  assert.ok(existsSync(portFile), 'Chromium startup failed');
+  const port = Number(readFileSync(portFile,'utf8').split('\n')[0]);
+  const targets = await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+  socket = new WebSocket(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
+  await once(socket, 'open');
+  let nextId=0;
+  const pending=new Map();
+  const problems=[];
+  socket.addEventListener('message',event=>{
+    const msg=JSON.parse(event.data);
+    if (pending.has(msg.id)) {
+      const {resolve,reject,timer}=pending.get(msg.id);
+      clearTimeout(timer); pending.delete(msg.id);
+      if (msg.error) reject(Error(msg.error.message)); else resolve(msg.result);
+    } else if (msg.method==='Runtime.exceptionThrown') {
+      problems.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+    } else if (msg.method==='Network.requestWillBeSent') {
+      const url=msg.params.request.url;
+      if (!url.startsWith('data:') && (!url.startsWith(origin+'/') || !files.has(new URL(url).pathname))) problems.push('Unexpected resource request');
+    }
+  });
+  function send(method,params={}) {
+    const id=++nextId;
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{pending.delete(id);reject(Error('Timed out: '+method));},15000);
+      pending.set(id,{resolve,reject,timer});
+      socket.send(JSON.stringify({id,method,params}));
+    });
+  }
+  const page={
+    async evaluate(fn,...args){
+      const expression='('+fn.toString()+')(...'+JSON.stringify(args)+')';
+      const response=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+      if(response.exceptionDetails) throw Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
+      return response.result.value;
+    },
+    async idle(){await this.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))));},
+    async viewport(width,height=1000){await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<=430});await this.idle();},
+    mouse(type,params){return send('Input.dispatchMouseEvent',{type,...params});},
+    async media(features){await send('Emulation.setEmulatedMedia',{features});await this.idle();},
+  };
+  await send('Network.enable');
+  await send('Runtime.enable');
+  await send('Page.navigate',{url:origin+'/'});
+  for (let i=0; i<100; i++){
+    if(await page.evaluate(()=>Boolean(window.demo && customElements.get('rauchmelder-card')))) break;
+    await delay(50);
+  }
+  assert.ok(await page.evaluate(()=>Boolean(window.demo)), 'Fixture did not load');
+  await testCard(page);
+  await testEditor(page);
+  if (process.argv.includes('--screenshots')){
+    const out=process.argv[process.argv.indexOf('--screenshots')+1];
+    assert.ok(out,'Provide a screenshot directory');
+    mkdirSync(out,{recursive:true});
+    await send('Emulation.setTimezoneOverride',{timezoneId:'UTC'});
+    await page.media([{name:'prefers-reduced-motion',value:'reduce'}]);
+    for(const width of [1280,1440,1920,390,430]){
+      await page.viewport(width);
+      await page.evaluate(async()=>{
+        Date.now=()=>Date.UTC(2026,0,15,12,0,30);
+        document.documentElement.className='dark';
+        window.demo.host.style.cssText='';
+        const {card}=window.demo.mountCard(4);
+        await Promise.all(Array.from(card.shadowRoot.images || card.shadowRoot.querySelectorAll('img'),img=>img.decode()));
+        window.scrollTo(0,0);
+      });
+      await page.idle();
+      const rect=await page.evaluate(()=>{
+        const box=window.demo.current.card.shadowRoot.querySelector('.card').getBoundingClientRect();
+        return {x:Math.floor(box.x),y:Math.floor(box.y+window.scrollY),width:Math.ceil(box.width),height:Math.ceil(box.height),scale:1};
+      });
+      const {data}=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:rect});
+      writeFileSync(join(out,'dashboard-'+width+'.png'),Buffer.from(data,'base64'));
+    }
+  }
+  assert.deepEqual(problems,[], 'Browser errors or unexpected network traffic');
+  console.log('Chromium: card and editor acceptance tests passed with synthetic data.');
+} finally {
+  socket?.close();
+  if(browser && browser.exitCode===null){browser.kill();await delay(300);}
+  server.closeAllConnections();server.close();
+  rmSync(profile,{recursive:true,force:true,maxRetries:4,retryDelay:100});
+}
