@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {testEditor} from './editor-browser.mjs';
 import {testCard} from './card-browser.mjs';
@@ -30,19 +30,47 @@ const server = createServer((req, res) => {
   if (!entry) { res.writeHead(404).end(); return; }
   res.writeHead(200, {'Content-Type':entry[0]}).end(entry[1]);
 });
-const profile = mkdtempSync(join(tmpdir(), 'rauchmelder-test-'));
-let browser, socket;
+const browserProcesses = new Set();
+const profiles = [];
+let socket;
+
+async function startBrowser() {
+  const executables = process.env.CHROME_BIN ? [process.env.CHROME_BIN] :
+    ['google-chrome','chromium','chromium-browser'].filter(cmd =>
+      spawnSync(cmd,['--version'],{stdio:'ignore',timeout:3000}).status === 0);
+  assert.ok(executables.length, 'Chromium or Chrome required');
+  const failures = [];
+  for (const executable of executables) {
+    const profile = mkdtempSync(join(tmpdir(), 'rauchmelder-test-'));
+    profiles.push(profile);
+    const browser = spawn(executable,['--headless','--no-sandbox','--disable-background-networking','--disable-gpu',
+      '--disable-dev-shm-usage','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+    browserProcesses.add(browser);
+    let failure;
+    browser.once('error', error => { failure = error.code ?? 'spawn error'; });
+    browser.once('exit', (code, signal) => { failure = signal ?? 'exit '+code; });
+    const portFile = join(profile,'DevToolsActivePort');
+    for (let i=0; i<120 && !failure; i++) {
+      if (existsSync(portFile)) {
+        const port = Number(readFileSync(portFile,'utf8').split('\n')[0]);
+        if (Number.isInteger(port) && port>0 && port<=65535) {
+          console.log('Browser: '+basename(executable));
+          return port;
+        }
+      }
+      await delay(100);
+    }
+    failures.push(basename(executable)+': '+(failure ?? 'startup timeout'));
+    if (!failure) browser.kill();
+  }
+  assert.fail('Chromium startup failed ('+failures.join(', ')+')');
+}
+
 try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
-  const executable = process.env.CHROME_BIN || ['chromium','google-chrome','chromium-browser'].find(cmd => spawnSync(cmd,['--version'],{stdio:'ignore'}).status === 0);
-  assert.ok(executable, 'Chromium or Chrome required');
-  browser = spawn(executable,['--headless','--no-sandbox','--disable-background-networking','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
-  const portFile = join(profile,'DevToolsActivePort');
-  for (let i=0; i<100 && !existsSync(portFile); i++) await delay(100);
-  assert.ok(existsSync(portFile), 'Chromium startup failed');
-  const port = Number(readFileSync(portFile,'utf8').split('\n')[0]);
+  const port = await startBrowser();
   const targets = await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   socket = new WebSocket(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
   await once(socket, 'open');
@@ -147,7 +175,10 @@ try {
   console.log('Chromium: card and editor acceptance tests passed with synthetic data.');
 } finally {
   socket?.close();
-  if(browser && browser.exitCode===null){browser.kill();await delay(300);}
+  for (const browser of browserProcesses) {
+    if (browser.exitCode===null && browser.signalCode===null && !browser.killed) browser.kill();
+  }
+  if (browserProcesses.size) await delay(300);
   server.closeAllConnections();server.close();
-  rmSync(profile,{recursive:true,force:true,maxRetries:4,retryDelay:100});
+  for (const profile of profiles) rmSync(profile,{recursive:true,force:true,maxRetries:4,retryDelay:100});
 }
