@@ -455,6 +455,13 @@ namespace Rauchmelder {
           this.action('remove-room','Raum entfernen',()=>{this.c.rooms=this.c.rooms.filter(item=>item.id!==room.id);this.save();}));
         rooms.append(row);
       }
+      const standard = standardRooms().filter(room => !this.c.rooms.some(existing =>
+        existing.id === room.id || existing.name.trim().toLocaleLowerCase('de') === room.name.toLocaleLowerCase('de')));
+      const addStandard = this.action('add-standard-rooms','Standardräume übernehmen',() => {
+        this.c.rooms.push(...standard);
+        this.save();
+      }, !standard.length);
+      if (!this.c.house_image) rooms.prepend(addStandard);
       return this.section('positions','Haus und Raumpositionen',
         this.field('Eigenes lokales Hausbild (optional)','house_image',this.c.house_image,v=>{
           if (v.trim() && !localImage(v.trim())) {

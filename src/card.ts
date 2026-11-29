@@ -42,7 +42,7 @@ namespace Rauchmelder {
     private totals = summary(undefined, this.c);
 
     static getConfigElement() { return document.createElement('rauchmelder-card-editor'); }
-    static getStubConfig() { return { type: 'custom:rauchmelder-card', title: 'Rauchmelder-Zentrale', devices: [] }; }
+    static getStubConfig() { return { type: 'custom:rauchmelder-card', title: 'Rauchmelder-Zentrale', devices: [], rooms: standardRooms() }; }
     getCardSize() { return 9 + Math.ceil(this.c.devices.length / 5) * 2; }
     getGridOptions() { return { columns: 'full', rows: 'auto' }; }
 
@@ -292,13 +292,39 @@ namespace Rauchmelder {
     private row(source: DeviceSource, f: keyof typeof rowIcons, clickable: boolean) {
       const row = clickable ? button('', () => this.more(source().entities[f]), 'row datum') : el('span', 'row');
       if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
-      row.append(icon(rowIcons[f]), el('span', 'row-label', fields[f]), this.text('span', 'reading', () => this.value(source(), f)));
+      const reading = el('span','reading');
+      if (f === 'last_seen') {
+        const relative = el('strong','relative-time'), exact = el('small','exact-time');
+        reading.append(relative,exact);
+        this.live.push(() => {
+          const value = communicationTime(get(this._h,source(),f));
+          relative.textContent = value?.relative ?? '—';
+          exact.textContent = value?.exact ?? '';
+        });
+      } else {
+        if (f === 'linkquality') {
+          const bars = el('span','lqi-bars');
+          bars.setAttribute('aria-hidden','true');
+          for (let i=0;i<4;i++) bars.append(el('span'));
+          this.live.push(() => {
+            const level = linkBars(get(this._h,source(),f));
+            bars.hidden = level === undefined;
+            Array.from(bars.children).forEach((bar,i) => bar.classList.toggle('filled',i < (level ?? 0)));
+          });
+          reading.append(bars);
+        }
+        reading.append(this.text('span','',() => this.value(source(),f)));
+      }
+      const label = f==='linkquality' ? 'Signalqualität' : f==='last_seen' ? 'Letzte Meldung' : fields[f];
+      row.append(icon(rowIcons[f]),el('span','row-label',label),reading);
       if (f === 'battery') this.live.push(() => { row.classList.toggle('low', this.preview ? this.state(source())==='battery' : lowBattery(this._h,source(),this.c)); });
       return row;
     }
     private metric(source: DeviceSource, f: typeof metricFields[number]) {
       const node = button('', () => this.more(source().entities[f]), 'metric');
-      node.append(icon(f), el('small', '', fields[f]), this.text('strong', '', () => this.value(source(), f)));
+      const label = f==='aqi' ? 'Luftqualitäts\u00adindex' : f==='humidity' ? 'Luft\u00adfeuchtigkeit' : fields[f];
+      node.append(icon(f), el('small', '', label), this.text('strong', '', () => this.value(source(), f)));
+      if (f === 'eco2') node.append(el('small','estimate','Schätzwert'));
       this.live.push(() => { node.disabled = Boolean(this.preview) || !source().entities[f]; });
       return node;
     }
@@ -326,26 +352,28 @@ namespace Rauchmelder {
       dialog.append(selfTest);
       const open = button('', () => dialog.showModal(), 'control details-open');
       open.append(icon('settings'),document.createTextNode('Details & Einstellungen'));
+      const heading = el('div', 'detail-heading');
       const top = el('div', 'detail-top');
       const data = el('div', 'detail-data');
       const title = el('div', 'device-heading');
       const titleWords = el('div');
       titleWords.append(this.text('h2', '', () => source().name), el('small', '', 'Rauchwarnmelder'));
       title.append(photo(assets.ceiling, 'device-symbol'), titleWords);
+      heading.append(title,open);
       const report = el('div', 'detail-state');
       report.append(this.badge(source), this.connection(source));
       const siren = button('', () => this.more(source().entities.siren_state), 'siren-state');
       siren.append(this.text('span', '', () => 'Sirene laut Home Assistant · ' + this.sirenText(source())));
       this.live.push(() => { siren.disabled = Boolean(this.preview) || !source().entities.siren_state; });
       this.live.push(() => colored(box,this.state(source())));
-      data.append(title, report, siren, this.text('small','request-note',() => this.requestText(source())));
+      data.append(report, siren, this.text('small','request-note',() => this.requestText(source())));
       for (const f of ['battery', 'linkquality', 'last_seen'] as const) data.append(this.row(source, f, true));
       const product = el('div', 'product');
       product.append(photo(assets.detector, 'device-photo', 'Rauchwarnmelder von unten'));
       top.append(data, product);
       const metrics = el('div', 'metrics');
       for (const f of metricFields) metrics.append(this.metric(source, f));
-      box.append(top,metrics,open);
+      box.append(heading,top,metrics);
       return box;
     }
 
@@ -356,7 +384,7 @@ namespace Rauchmelder {
       add.append(icon('plus'), document.createTextNode('Melder hinzufügen'));
       head.append(el('h2', '', 'Alle Rauchmelder'), this.text('span','count',() => this.totals.total + ' Melder'));
       if (!this.preview) head.append(add);
-      const tiles = el('div', 'tiles');
+      const tiles = el('div', this.c.devices.length < 4 ? 'tiles sparse' : 'tiles');
       for (const d of this.c.devices) {
         const source = () => d;
         const tile = button('', () => this.choose(d), 'tile');
@@ -679,7 +707,7 @@ namespace Rauchmelder {
       style.textContent = css;
       const c = this.c;
       this.style.maxWidth = c.desktop_width + 'px';
-      this.style.setProperty('--font-desktop', c.desktop_font + '%');
+      this.style.setProperty('--font-desktop-scale', String(c.desktop_font / 100));
       this.style.setProperty('--font-mobile', c.mobile_font + '%');
       this.style.setProperty('--tile-width', c.desktop_tile_width + 'px');
       this.style.setProperty('--mobile-columns', String(c.mobile_columns));

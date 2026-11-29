@@ -11,9 +11,17 @@
 
 Die Karte stellt den Gesamtzustand, die Hausansicht mit Geräteauswahl, die Messwerte des ausgewählten Melders, alle Gerätekacheln und die Sirenenbedienung dar. Die mitgelieferten Haus- und Geräteillustrationen sind Bestandteil des einzelnen JavaScript-Moduls. Zustandsfarben und Raumlabels sind separate, interaktive Elemente. Offline- und unbekannte Melder erscheinen grau. Die Karte unterstützt reduzierte Bewegung.
 
-Räume und Geräte haben dauerhafte IDs und Positionen relativ zur Bildfläche. Geräte lassen sich anhand ihrer Registereinträge suchen. Der Editor schlägt eindeutige Zuordnungen für die 15 Profilfelder vor und erlaubt manuelle Korrekturen. Bei fehlendem Register benötigt ein automatischer Vorschlag einen passenden Entitätspräfix. Die Gerätekonfiguration wird im HA-Karteneditor gespeichert.
+Räume und Geräte haben dauerhafte IDs und Positionen relativ zur Bildfläche. Geräte lassen sich anhand ihrer Registereinträge suchen. Der Editor schlägt eindeutige Zuordnungen für die 15 Profilfelder vor und erlaubt manuelle Korrekturen. Bei fehlendem Register benötigt ein automatischer Vorschlag einen passenden Entitätspräfix. Die Gerätekonfiguration wird im HA-Karteneditor gespeichert. Neue Karten mit dem Standardhaus starten mit neun Raumlabels ohne Gerätezuteilung. Für gespeicherte Karten mit Standardhaus ergänzt der Editor diese Labels auf ausdrücklichen Wunsch. Er erhält bestehende Labels, Zuordnungen und Positionen. Bei einem konfigurierten eigenen Hausbild blendet er das Angebot aus.
 
 Erreichbarkeit, Alarm und Batterie werden getrennt ausgewertet. Ein aktiver Alarm bleibt auch bei veralteten Daten sichtbar. Ein gesendeter Befehl und eine Bestätigung durch den Melder sind getrennte Zustände. Die Altersprüfung berücksichtigt die eingestellte Meldeschwelle schlafender Geräte.
+
+## Messwerte
+
+Temperatur und Luftfeuchtigkeit werden mit einer Nachkommastelle angezeigt, Batterie, eCO₂ und Helligkeit ganzzahlig und mit deutscher Tausendertrennung. Der Luftqualitätsindex zeigt bis zu zwei Nachkommastellen. Bei fehlenden oder ungültigen Messwerten erscheint ein Gedankenstrich. Die eingestellte Einheit der HA-Entität bleibt erhalten. Die Meldungszeit wird relativ und als Zeitstempel in der lokalen Zeitzone angezeigt. Ihr Alter wird über den bestehenden 30-Sekunden-Takt aus bereits empfangenen HA-Daten aktualisiert.
+
+Die Balken für LQI veranschaulichen die dokumentierte Zigbee2MQTT-Skala. Bei 0 bleiben die Balken leer, bei 1–64, 65–128, 129–192 und 193–255 werden ein bis vier Balken gefüllt. Die Stufen teilen die Skala in Abschnitte. Eine Bewertung der Funkverbindung oder eine Umrechnung in dBm erfolgt nicht. [Zigbee2MQTT zu Linkqualität](https://www.zigbee2mqtt.io/guide/faq/)
+
+Das Geräteprofil beschreibt eCO₂ als aus TVOC geschätzten CO₂-Äquivalentwert und gibt Wertebereiche für eCO₂ und den Luftqualitätsindex an. Die Karte zeigt diese Werte ohne Qualitätsstufen an, da das Geräteprofil keine dafür belegten Bewertungsgrenzen nennt. [Zigbee2MQTT-Geräteprofil](https://www.zigbee2mqtt.io/devices/8750001213.html)
 
 ## Sirenensteuerung und visueller Statustest
 

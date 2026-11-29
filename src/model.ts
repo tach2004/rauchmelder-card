@@ -3,7 +3,7 @@ namespace Rauchmelder {
   export const fields = {
     smoke: 'Rauch erkannt', alarm: 'Alarmsteuerung', sensitivity: 'Empfindlichkeit', aqi: 'Luftqualitätsindex',
     battery: 'Batterie', eco2: 'eCO₂', humidity: 'Luftfeuchtigkeit', illuminance: 'Helligkeit',
-    last_seen: 'Zuletzt gesehen', linkquality: 'Verbindungsqualität', siren_state: 'Sirenenstatus',
+    last_seen: 'Letzte Kommunikation', linkquality: 'Verbindungsqualität', siren_state: 'Sirenenstatus',
     temperature: 'Temperatur', heartbeat: 'LED-Heartbeat', pre_alarm: 'Voralarmfunktion', self_test: 'Selbsttest'
   } as const;
   export type Field = keyof typeof fields;
@@ -72,6 +72,14 @@ namespace Rauchmelder {
   }
   export type Position = { x:number; y:number; mobile_x?:number; mobile_y?:number };
   export type Room = Position & { id:string; name:string; device_id?:string };
+  export function standardRooms(): Room[] {
+    const layout = [
+      ['Schlafzimmer','schlafzimmer',26,36], ['Heizungsraum','heizungsraum',52,36], ['Abstellraum','abstellraum',75,36],
+      ['Wohnzimmer','wohnzimmer',26,63], ['Flur EG','flur-eg',51,63], ['Küche','kueche',75,63],
+      ['Werkstatt','werkstatt',26,88], ['Flur Keller','flur-keller',51,88], ['Waschküche','waschkueche',75,88]
+    ] as const;
+    return layout.map(([name,id,x,y]) => ({id:'haus-'+id,name,x,y,mobile_x:x,mobile_y:y}));
+  }
   export type Device = Position & {
     id:string; name:string; entities: Partial<Record<Field,string>>; availability?:string;
     registry_id?:string; group_enabled?:boolean;
@@ -294,24 +302,61 @@ namespace Rauchmelder {
         ? statuses.get(d.id)==='battery' : lowBattery(h,d,c))).length
     };
   }
+  const integer = new Intl.NumberFormat('de-DE',{maximumFractionDigits:0});
+  const decimal = new Intl.NumberFormat('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
   const numberFormat = new Intl.NumberFormat('de-DE',{maximumFractionDigits:2});
-  const dateFormat = new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short'});
+  const dateFormat = new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'medium'});
+  const relative = new Intl.RelativeTimeFormat('de-DE',{numeric:'always'});
+  const units: Partial<Record<Field,string>> = {battery:'%',humidity:'%',eco2:'ppm',illuminance:'lx',linkquality:'LQI'};
+
+  export function communicationTime(s: State | undefined, now = Date.now()) {
+    if (!known(s) || !/^\d{4}-\d{2}-\d{2}T/.test(s.state)) return;
+    const time = Date.parse(s.state);
+    if (!Number.isFinite(time) || time > now+300000) return;
+    const elapsed = Math.max(0,now-time);
+    const minutes = Math.floor(elapsed/60000);
+    const hours = Math.floor(minutes/60);
+    const text = !minutes ? 'gerade eben' : minutes < 60 ? relative.format(-minutes,'minute')
+      : hours < 24 ? relative.format(-hours,'hour') : relative.format(-Math.floor(hours/24),'day');
+    return {relative:text,exact:dateFormat.format(time)};
+  }
+
+  function numericReading(s: State): number | undefined {
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(s.state.trim())) return;
+    const value = Number(s.state);
+    return Number.isFinite(value) ? value : undefined;
+  }
+
+  export function linkBars(s: State | undefined) {
+    if (!known(s)) return;
+    const unit = s.attributes.unit_of_measurement;
+    if (unit && (typeof unit !== 'string' || unit.toLowerCase() !== 'lqi')) return;
+    const value = numericReading(s);
+    if (value === undefined || value < 0 || value > 255) return;
+    return Math.ceil(value / 64);
+  }
+
   export function display(s:State|undefined,f:Field):string {
     if (!known(s)) return '—';
-    if (f==='last_seen') {
-      const time = Date.parse(s.state);
-      return Number.isFinite(time) ? dateFormat.format(time) : '—';
-    }
+    if (f==='last_seen') return communicationTime(s)?.exact ?? '—';
     if (f==='battery' && batteryLevel(s)===undefined) return '—';
+    if (f==='temperature' || f==='humidity' || f==='aqi' || f==='eco2' || f==='illuminance' ||
+        f==='battery' || f==='linkquality') {
+      const value = numericReading(s);
+      if (value === undefined || (f!=='temperature' && value<0) || (f==='humidity' && value>100)) return '—';
+      const format = f==='temperature' || f==='humidity' ? decimal : f==='aqi' ? numberFormat : integer;
+      const attribute = s.attributes.unit_of_measurement;
+      const unit = typeof attribute==='string' && attribute ? attribute : units[f];
+      const label = f==='linkquality' && unit?.toLowerCase()==='lqi' ? 'LQI' : unit;
+      return format.format(value) + (label ? ' '+label : '');
+    }
     const labels:Record<string,string> = {
       on:'Ein',off:'Aus',clear:'Ruhe',pre_alarm:'Voralarm',fire:'Feueralarm',burglar:'Einbruchalarm',
       self_test:'Selbsttest',stop:'Stopp',silenced:'Stumm gemeldet',low:'Niedrig',medium:'Mittel',high:'Hoch'
     };
-    if (Object.hasOwn(labels,s.state)) return labels[s.state];
-    const n = Number(s.state);
-    const unit = s.attributes.unit_of_measurement;
-    return (Number.isFinite(n) ? numberFormat.format(n) : s.state) + (typeof unit==='string' && unit ? ' '+unit : '');
+    return Object.hasOwn(labels,s.state) ? labels[s.state] : s.state;
   }
+
   export type DeviceChoice = {key:string; name:string; deviceId?:string; smoke?:string};
   export type DiscoverySource = {deviceId?:string; smoke?:string};
   const classes:Partial<Record<Field,string>> = {

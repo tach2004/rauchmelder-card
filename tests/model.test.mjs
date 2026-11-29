@@ -318,3 +318,36 @@ test('availability must be assigned to the same physical detector', () => {
   h.states[d.availability]=state('off');
   assert.equal(M.assessCommand(h,d,c,'fire').reason,'offline');
 });
+
+test('measurements use German precision and reject invalid readings', () => {
+  for (const [field,value,unit,expected] of [
+    ['temperature','21.16','°C','21,2 °C'], ['temperature','-1','°C','-1,0 °C'],
+    ['humidity','46.59',undefined,'46,6 %'], ['humidity','100.1',undefined,'—'],
+    ['battery','87.2',undefined,'87 %'], ['aqi','23.435',undefined,'23,44'],
+    ['eco2','1234.3',undefined,'1.234 ppm'], ['illuminance','2400.6',undefined,'2.401 lx'],
+    ['linkquality','129','lqi','129 LQI'], ['linkquality','-71','dBm','—'],
+    ['eco2',' ',undefined,'—'], ['temperature','NaN',undefined,'—'],
+    ['aqi','0x52',undefined,'—'], ['illuminance','Infinity',undefined,'—']
+  ]) assert.equal(M.display(state(value,{unit_of_measurement:unit}),field),expected);
+});
+
+test('signal bars use the 0–255 LQI scale and do not interpret dBm', () => {
+  for (const [lqi,bars] of [[0,0],[1,1],[64,1],[65,2],[128,2],[129,3],[192,3],[193,4],[255,4],[256,undefined]]) {
+    assert.equal(M.linkBars(state(String(lqi))),bars);
+  }
+  assert.equal(M.linkBars(state('71',{unit_of_measurement:'dBm'})),undefined);
+  assert.equal(M.linkBars(state('unavailable')),undefined);
+});
+
+test('communication time uses the reporting timestamp and a relative clock', () => {
+  const now=Date.parse('2026-01-15T12:00:00Z');
+  const recent=M.communicationTime(state('2026-01-15T11:52:00Z'),now);
+  assert.equal(recent.relative,'vor 8 Minuten');
+  assert.match(recent.exact,/15\.01\.26.*:\d{2}:00/);
+  assert.equal(M.communicationTime(state('2026-01-15T10:40:00Z'),now).relative,'vor 1 Stunde');
+  assert.equal(M.communicationTime(state('2026-01-14T11:52:00Z'),now).relative,'vor 1 Tag');
+  assert.equal(M.communicationTime(state('2026-01-15T11:59:55Z'),now).relative,'gerade eben');
+  for (const invalid of ['unknown','42','2026-01-15','2026-01-15T12:06:00Z']) {
+    assert.equal(M.communicationTime(state(invalid),now),undefined);
+  }
+});

@@ -23,6 +23,7 @@ const files = new Map([
   ['/', ['text/html; charset=utf-8', fixtureHtml]],
   ['/card.js', ['text/javascript', readFileSync('dist/rauchmelder-card.js')]],
   ['/fixture.js', ['text/javascript', readFileSync(new URL('./browser-fixture.mjs', import.meta.url))]],
+  ['/local/demo.webp', ['image/webp', readFileSync('src/assets/house-cutaway.webp')]],
 ]);
 const server = createServer((req, res) => {
   const entry = files.get(req.url);
@@ -77,7 +78,7 @@ try {
       return response.result.value;
     },
     async idle(){await this.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))));},
-    async viewport(width,height=1000){await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<=430});await this.idle();},
+    async viewport(width,height=1000,mobile=width<=430){await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile});await this.idle();},
     mouse(type,params){return send('Input.dispatchMouseEvent',{type,...params});},
     async media(features){await send('Emulation.setEmulatedMedia',{features});await this.idle();},
   };
@@ -105,13 +106,24 @@ try {
     mkdirSync(out,{recursive:true});
     await send('Emulation.setTimezoneOverride',{timezoneId:'UTC'});
     await page.media([{name:'prefers-reduced-motion',value:'reduce'}]);
-    for(const width of [1280,1440,1920,390,430]){
+    const capture=async(name,clip)=>{
+      const {data}=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip});
+      writeFileSync(join(out,name+'.png'),Buffer.from(data,'base64'));
+    };
+    for(const width of [1920,1440,1280,1024,768,430,390,360]){
       await page.viewport(width);
       await page.evaluate(async()=>{
         Date.now=()=>Date.UTC(2026,0,15,12,0,30);
         document.documentElement.className='dark';
         window.demo.host.style.cssText='';
-        const {card}=window.demo.mountCard(4);
+        const {rooms}=customElements.get('rauchmelder-card').getStubConfig();
+        const {devices}=window.demo.fixture(4).config;
+        for (const [index,roomIndex] of [0,1,4,7].entries()) {
+          const room=rooms[roomIndex], device=devices[index];
+          Object.assign(device,{name:room.name,x:room.x,y:room.y-13,mobile_x:room.mobile_x,mobile_y:room.mobile_y-13});
+          room.device_id=device.id;
+        }
+        const {card}=window.demo.mountCard(4,{devices,rooms});
         await Promise.all(Array.from(card.shadowRoot.images || card.shadowRoot.querySelectorAll('img'),img=>img.decode()));
         window.scrollTo(0,0);
       });
@@ -120,9 +132,16 @@ try {
         const box=window.demo.current.card.shadowRoot.querySelector('.card').getBoundingClientRect();
         return {x:Math.floor(box.x),y:Math.floor(box.y+window.scrollY),width:Math.ceil(box.width),height:Math.ceil(box.height),scale:1};
       });
-      const {data}=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:rect});
-      writeFileSync(join(out,'dashboard-'+width+'.png'),Buffer.from(data,'base64'));
+      await capture('dashboard-'+width,rect);
     }
+    await page.viewport(844,390,true);
+    await page.evaluate(()=>{
+      const {card}=window.demo.current;
+      card.shadowRoot.querySelector('.details-open').click();
+      window.scrollTo(0,0);
+    });
+    await page.idle();
+    await capture('details-handy-quer',{x:0,y:0,width:844,height:390,scale:1});
   }
   assert.deepEqual(problems,[], 'Browser errors or unexpected network traffic');
   console.log('Chromium: card and editor acceptance tests passed with synthetic data.');

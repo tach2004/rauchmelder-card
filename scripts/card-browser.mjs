@@ -14,7 +14,8 @@ async function geometry(page) {
     const {card}=window.demo.current;
     const root=card.shadowRoot;
     const box=selector=>{
-      const rect=root.querySelector(selector).getBoundingClientRect();
+      const rect=root.querySelector(selector)?.getBoundingClientRect();
+      if (!rect) return null;
       return {left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom,width:rect.width,height:rect.height};
     };
     const host=window.demo.host;
@@ -23,29 +24,41 @@ async function geometry(page) {
       card:box('.card'), house:box('.house'), detail:box('.detail'),
       metrics:root.querySelectorAll('.metric').length,
       tiles:root.querySelectorAll('.tile').length, markers:root.querySelectorAll('.marker').length,
-      firstMarker:box('.marker'), headerFont:getComputedStyle(root.querySelector('h1')).fontSize,
+      firstMarker:box('.marker'), firstTile:box('.tile'), add:box('.add'),
+      lastTile:box('.tile:nth-last-child(2)'), headerFont:getComputedStyle(root.querySelector('h1')).fontSize,
       columns:getComputedStyle(root.querySelector('.tiles')).gridTemplateColumns,
     };
   });
 }
 
 async function testLayout(page) {
-  for(const width of [1280,1920,390,430]){
+  for(const width of [1920,1440,1280,1024,768,430,390,360]){
     await page.viewport(width);
-    for(const count of [1,4,7]){
+    for(const count of [0,1,2,4,6,7,10]){
       await mount(page,count);
       const g=await geometry(page);
-      assert.equal(g.tiles,count);assert.equal(g.markers,count);assert.equal(g.metrics,5);
+      assert.equal(g.tiles,count);assert.equal(g.markers,count);assert.equal(g.metrics,count ? 5 : 0);
       assert.ok(g.scroll<=g.host+1,'horizontal overflow at '+width);
       assert.ok(Math.abs(g.house.width/g.house.height - 1672/941)<0.08,'proportional house image');
-      if(width>430){
+      if(width>850){
         assert.ok(g.house.right<=g.detail.left+1,'desktop main panels are side by side');
         assert.ok(Math.abs(g.detail.width / g.house.width - 1)<0.25,'balanced desktop columns');
+        if(width>=1280 && count===4) assert.ok(g.detail.height/g.house.height<1.25,'comparable house and detail heights');
+        if(count===1 || count===2) assert.ok(g.firstTile.width<=320,'sparse desktop card width');
+        assert.ok(g.add.width<=230 && g.add.width>100,'compact desktop add tile');
+        if(count===10) assert.ok(g.lastTile.top>g.firstTile.top,'many desktop cards wrap');
       } else {
         assert.ok(g.detail.top>=g.house.bottom-1,'mobile main panels are stacked');
       }
     }
   }
+  const placeholders=await page.evaluate(()=>{
+    const {rooms}=customElements.get('rauchmelder-card').getStubConfig();
+    const {card}=window.demo.mountCard(0,{rooms});
+    const root=card.shadowRoot;
+    return [root.querySelectorAll('.room-label.empty-room').length,root.querySelectorAll('.marker').length];
+  });
+  assert.deepEqual(placeholders,[9,0],'default rooms are visible without simulating any detectors');
   await page.viewport(1920);
   await mount(page,4,{desktop_width:950,desktop_font:90});
   const small=await geometry(page);
@@ -57,6 +70,9 @@ async function testLayout(page) {
   await page.idle();
   const narrow=await geometry(page);
   assert.ok(narrow.detail.top>=narrow.house.bottom-1,'narrow Sections-style container on large desktop');
+  assert.ok(narrow.scroll<=narrow.host+1,'Sections card fits its container');
+  await mount(page,2,{desktop_tile_width:300});
+  assert.ok((await geometry(page)).firstTile.width>=299,'desktop tile width setting');
   for(const theme of ['light','dark']){
     await page.evaluate(theme=>{document.documentElement.className=theme;},theme);
     await page.viewport(390);
@@ -65,6 +81,31 @@ async function testLayout(page) {
     assert.ok(mobile.scroll<=mobile.host+1,'two-column compact overflow in '+theme);
     assert.equal(mobile.columns.trim().split(/\s+/).length,2,'compact tile columns');
   }
+}
+
+async function testLandscapeDialog(page) {
+  await page.viewport(844,390,true);
+  await mount(page,4,{mobile_columns:2,mobile_font:130,controls:true});
+  const g=await geometry(page);
+  assert.ok(g.detail.top>=g.house.bottom-1 && g.scroll<=g.host+1,'mobile landscape fits');
+  const dialog=await page.evaluate(()=>{
+    const {card}=window.demo.current;
+    const root=card.shadowRoot;
+    root.querySelector('.details-open').click();
+    const popup=root.querySelector('dialog[open]');
+    const footer=popup.querySelector('.device-test');
+    footer.scrollIntoView({block:'end'});
+    const bounds=popup.getBoundingClientRect();
+    const bottom=footer.getBoundingClientRect().bottom;
+    const button=footer.querySelector('button').getBoundingClientRect();
+    const visible=bottom<=bounds.bottom;
+    const close=popup.querySelector('.popup-head button');
+    close.scrollIntoView({block:'start'});
+    close.click();
+    return {visible, fits:bounds.top>=0 && bounds.bottom<=innerHeight && bounds.right<=innerWidth,
+      reachable:button.height>=44, closed:!popup.open};
+  });
+  assert.ok(dialog.visible && dialog.fits && dialog.reachable && dialog.closed,'dialog is reachable and dismissible in mobile landscape');
 }
 
 async function testSelection(page) {
@@ -646,7 +687,7 @@ async function testPassiveLifecycle(page) {
   await mount(page,2,{controls:true});
   const result=await page.evaluate(async()=>{
     const {config,hass}=window.demo.current;
-    const original=window.setInterval;
+    const original=window.setInterval, clock=Date.now;
     const card=document.createElement('rauchmelder-card');
     let timer;
     window.setInterval=(callback, interval, ...args)=>{
@@ -682,15 +723,33 @@ async function testPassiveLifecycle(page) {
       card.hass={...hass,connected:true,connection:{connected:true}};
       card.remove();
       window.demo.host.append(card);
+      const timeInput=hass.states[config.devices[0].entities.last_seen];
+      timeInput.state=new Date(Date.now()-8.5*60000).toISOString();
+      hass.states[config.devices[0].entities.linkquality].state='200';
+      card.hass=hass;
+      const view=()=>card.shadowRoot.querySelector('.detail');
+      const beforeTick=view().querySelector('.relative-time').textContent;
+      const exact=view().querySelector('.exact-time').textContent;
+      const lqi=view().querySelectorAll('.lqi-bars .filled').length;
+      const nativeMore=[];
+      card.addEventListener('hass-more-info',event=>nativeMore.push(event.detail.entityId));
+      view().querySelector('.metric').click();
+      Date.now=()=>Date.parse(timeInput.state)+9*60000+1000;
       timer();
+      const afterTick=view().querySelector('.relative-time').textContent;
       await Promise.resolve();
-      return {calls:hass.calls.length,requests};
+      return {calls:hass.calls.length,requests,beforeTick,afterTick,exact,lqi,nativeMore};
     } finally {
       window.setInterval=original;
+      Date.now=clock;
     }
   });
   assert.equal(result.calls,0);
   assert.ok(result.requests.length>=2 && result.requests.every(request=>request==='config/entity_registry/list'));
+  assert.equal(result.beforeTick,'vor 8 Minuten');
+  assert.equal(result.afterTick,'vor 9 Minuten');
+  assert.ok(result.exact && result.lqi===4);
+  assert.deepEqual(result.nativeMore,['sensor.demo_1_temperature']);
 }
 
 async function testReconnectDoesNotResumeCommands(page) {
@@ -756,6 +815,7 @@ async function testNativeAlarmPresentation(page) {
 
 export async function testCard(page) {
   await testLayout(page);
+  await testLandscapeDialog(page);
   await testSelection(page);
   await testStates(page);
   await testActions(page);

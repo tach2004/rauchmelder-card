@@ -21,14 +21,14 @@ function fixture(count = 4) {
     const [name, x, y, labelX, labelY] = positions[index % positions.length];
     const id = 'demo_' + (index + 1);
     const deviceId = 'demo-device-' + (index + 1);
-    const reported = new Date(Date.now() - 1000 * (index + 1)).toISOString();
+    const reported = new Date(Date.now() - 60000 * (8 + index)).toISOString();
     const profile = {
       smoke: ['binary_sensor', 'off', {device_class: 'smoke'}],
       alarm: ['select', 'stop', {options: ['stop', 'pre_alarm', 'fire', 'burglar']}],
       sensitivity: ['select', 'medium', {options: ['low', 'medium', 'high']}],
       aqi: ['sensor', String(16 + index), {device_class: 'aqi'}],
       battery: ['sensor', String(97 - index * 3), {unit_of_measurement: '%', device_class: 'battery'}],
-      eco2: ['sensor', String(480 + index * 15), {unit_of_measurement: 'ppm'}],
+      eco2: ['sensor', String(512 + index * 15), {unit_of_measurement: 'ppm'}],
       humidity: ['sensor', String(45 + index), {unit_of_measurement: '%', device_class: 'humidity'}],
       illuminance: ['sensor', String(70 + index * 12), {unit_of_measurement: 'lx', device_class: 'illuminance'}],
       last_seen: ['sensor', reported, {device_class: 'timestamp'}],
