@@ -2,15 +2,36 @@ namespace Rauchmelder {
   type DeviceSource = () => Device;
   const metricFields = ['temperature', 'humidity', 'aqi', 'eco2', 'illuminance'] as const;
   const rowIcons = { battery: 'battery', linkquality: 'signal', last_seen: 'clock' } as const;
-  const actionText: Record<Action, string> = { self_test: 'Selbsttest', burglar: 'Einbruchalarm', stop: 'Einbruchalarm stoppen' };
-  const actionIcons: Record<Action, IconName> = { self_test: 'pulse', burglar: 'volume', stop: 'stop' };
+  const actionText: Record<Action, string> = {
+    pre_alarm:'Voralarm auslösen', fire:'Feueralarmsirene testen', burglar:'Einbruchalarm auslösen',
+    self_test:'Selbsttest starten', stop:'Sirene stoppen'
+  };
+  const actionIcons: Record<Action, IconName> = {
+    pre_alarm:'warning', fire:'bell', burglar:'volume', self_test:'pulse', stop:'stop'
+  };
+  export const panelNames: Record<string, string> = {
+    disarmed:'Unscharf', armed_away:'Scharf bei Abwesenheit', armed_home:'Scharf bei Anwesenheit',
+    armed_night:'Nachtmodus', armed_vacation:'Urlaubsmodus', armed_custom_bypass:'Teilscharf',
+    pending:'Auslöseverzögerung', arming:'Scharfschaltverzögerung', disarming:'Wird unscharf geschaltet',
+    triggered:'Alarm ausgelöst', unavailable:'Nicht verfügbar', unknown:'Unbekannt'
+  };
+  type Request = { action: Action; sent: boolean };
+  type NativeAlarmCard = HTMLElement & {hass: Hass; setConfig(config: object): void};
+  type AlarmHelpers = {createCardElement(config: object): NativeAlarmCard};
 
   export class Card extends HTMLElement {
     private c = normalize({});
     private _h?: Hass;
+    private registry = new EntityRegistryView();
+    private preview?: ReadonlyMap<string, Status>;
+    private previewPanel?: string;
+    private connectionEpoch = 0;
+    private disconnected = false;
+    private requests = new Map<string, Request>();
     private root = this.attachShadow({ mode: 'open' });
     private selected?: Device;
     private group = new Set<string>();
+    private groupMode: 'all'|'selection' = 'all';
     private live: Array<() => void> = [];
     private dialogs = el('div');
     private timer?: ReturnType<typeof setInterval>;
@@ -28,37 +49,71 @@ namespace Rauchmelder {
     setConfig(raw: Config) {
       const previous = this.selected?.id;
       this.c = normalize(raw);
+      this.requests.clear();
       this.selected = this.c.devices.find(d => d.id === previous) ?? this.c.devices[0];
+      this.groupMode = 'all';
       this.group = new Set(this.c.devices.filter(d => d.group_enabled !== false).map(d => d.id));
       this.ids = [...new Set(this.c.devices.flatMap(d => Object.values(d.entities).concat(d.availability || []))
         .concat(this.c.alarm_panel || []))];
       this.build();
+      if (this.isConnected) this.loadRegistry();
     }
-    set hass(h: Hass) { this._h = h; if (this.isConnected) this.refresh(); }
+    setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string) {
+      this.preview = new Map(states);
+      this.previewPanel = panel && Object.hasOwn(panelNames,panel) ? panel : undefined;
+      this._h = undefined;
+      this.registry.reset();
+      this.requests.clear();
+      this.build();
+    }
+
+    set hass(h: Hass) {
+      if (this.preview) return;
+      const disconnected = h.connected === false || h.connection?.connected === false;
+      if (this._h && (this._h.connection !== h.connection || this.disconnected !== disconnected)) {
+        this.connectionEpoch++;
+        this.requests.clear();
+      }
+      this.disconnected = disconnected;
+      this._h = h;
+      if (this.isConnected) {
+        this.loadRegistry();
+        this.refresh();
+      }
+    }
+
+    private loadRegistry() {
+      if (this._h && this.c.devices.length) this.registry.update(this._h, () => this.refresh(true));
+    }
+    private get source() { return this.registry.source(this._h); }
 
     connectedCallback() {
       if (!this.root.childElementCount) this.build();
+      this.loadRegistry();
       this.refresh(true);
-      this.timer = setInterval(() => this.refresh(true), 30000);
+      if (!this.preview) this.timer = setInterval(() => this.refresh(true), 30000);
     }
     disconnectedCallback() {
       clearInterval(this.timer);
       this.timer = undefined;
+      this.connectionEpoch++;
+      this.registry.reset();
+      this.requests.clear();
     }
     private refresh(force = false) {
-      const hass = this._h;
+      const hass = this.source;
       const entities = this.ids.map(id => {
         const state = hass?.states[id];
         const entry = hass?.entities?.[id];
         const attributes = state?.attributes;
-        return [state?.state, state?.last_updated, state?.last_reported, attributes?.unit_of_measurement,
-          attributes?.options, attributes?.device_class, entry?.device_id, entry?.device_class,
+        return [state?.state, state?.last_updated, state?.last_reported, state?.last_changed, attributes?.unit_of_measurement,
+          attributes?.options, attributes?.device_class, attributes?.supported_features, entry?.device_id, entry?.device_class,
           entry?.original_device_class, entry?.translation_key, entry?.original_name, entry?.unique_id];
       });
       const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities]);
       if (!force && fingerprint === this.fingerprint) return;
       this.fingerprint = fingerprint;
-      this.totals = summary(this._h, this.c);
+      this.totals = summary(hass, this.c, Date.now(), this.preview);
       for (const update of this.live) update();
     }
     private text<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, read: () => string) {
@@ -70,7 +125,29 @@ namespace Rauchmelder {
       return node;
     }
     private value(d: Device, f: Field) { return display(get(this._h, d, f), f); }
-    private state(d: Device) { return status(this._h, d, this.c); }
+    private state(d: Device) { return this.preview ? this.preview.get(d.id) ?? 'unknown' : status(this.source,d,this.c); }
+    private reachable(d: Device): Reachability {
+      const state = this.state(d);
+      if (this.preview) return state === 'offline' || state === 'unknown' ? state : 'online';
+      return reachability(this.source,d,this.c);
+    }
+    private more(id?: string) { if (!this.preview) more(this,id); }
+    private requestText(device: Device) {
+      const request = this.requests.get(device.id);
+      if (!request) return '';
+      const label = actionText[request.action];
+      if (!request.sent) return label + ' · Übermittlung läuft';
+      return label + ' · an Home Assistant übermittelt, Gerätewirkung unbestätigt';
+    }
+
+    private sirenText(device: Device) {
+      if (!this.preview) return this.value(device,'siren_state');
+      const labels: Record<Status,string> = {
+        ok:'Ruhe', battery:'Ruhe', pre:'Voralarm', fire:'Feueralarmsirene', smoke:'Feueralarmsirene',
+        burglar:'Einbruchalarm', test:'Selbsttest', silenced:'Stumm gemeldet', offline:'Nicht erreichbar', unknown:'Unbekannt'
+      };
+      return labels[this.state(device)] + ' (simuliert)';
+    }
     private choose(d: Device) { this.selected = d; this.refresh(true); }
 
     private modal(title: string) {
@@ -88,6 +165,7 @@ namespace Rauchmelder {
     }
 
     private addDevice() {
+      if (this.preview) return;
       type Wrapper = HTMLElement & { path?: unknown[]; lovelace?: { mode: string; editMode: boolean; setEditMode?: (edit: boolean) => void } };
       let node: Node | null = this;
       let dashboard: Wrapper['lovelace'];
@@ -134,7 +212,7 @@ namespace Rauchmelder {
       };
       const statusTitle = this.text('strong', 'main', () => {
         if (!this.c.devices.length) return 'Keine Melder eingerichtet';
-        return this.totals.worst === 'ok' ? 'Kein Rauch gemeldet' : info[this.totals.worst].label;
+        return this.preview ? previewLabel(this.totals.worst) : info[this.totals.worst].label;
       });
       statusTitle.setAttribute('role', 'status');
       item(icon('shield'), statusTitle, el('small', '', 'Gesamtstatus der Rauchmelder'), 'overall');
@@ -143,13 +221,13 @@ namespace Rauchmelder {
         value.dataset.summary = key;
         return value;
       };
-      item(photo(assets.ceiling, 'summary-device'), count('online', () => this.totals.online + ' / ' + this.c.devices.length), el('small', '', 'Melder erreichbar'));
+      item(photo(assets.ceiling, 'summary-device'), count('online', () => this.totals.online + ' / ' + this.totals.total), el('small', '', 'Melder erreichbar'));
       item(icon('bell'), count('alarms', () => String(this.totals.alarms)), el('small', '', 'Alarme'));
       item(icon('battery'), count('batteries', () => String(this.totals.batteries)), el('small', '', 'Batterie­warnungen'));
       const add = button('', () => this.addDevice(), 'summary-add');
       add.append(icon('plus'), el('span', '', 'Erweiterbar'));
       add.setAttribute('aria-label', 'Weitere Melder hinzufügen');
-      bar.append(add);
+      if (!this.preview) bar.append(add);
       return bar;
     }
     private position(node: HTMLElement, position: {x: number; y: number; mobile_x?: number; mobile_y?: number}) {
@@ -163,7 +241,7 @@ namespace Rauchmelder {
         const st = this.state(d);
         colored(node, st);
         node.setAttribute('aria-pressed', String(this.selected === d));
-        node.setAttribute('aria-label', [node.dataset.label || d.name, info[st].label].join(', '));
+        node.setAttribute('aria-label', [node.dataset.label || d.name, this.preview ? previewLabel(st) : info[st].label].join(', '));
       });
     }
     private house() {
@@ -201,27 +279,27 @@ namespace Rauchmelder {
         return st === 'ok' ? '✓' : st === 'unknown' ? '?' : st === 'offline' ? '−' : '!';
       });
       mark.setAttribute('aria-hidden', 'true');
-      badge.append(mark, this.text('strong', '', () => info[this.state(source())].label));
+      badge.append(mark, this.text('strong', '', () => this.preview ? previewLabel(this.state(source())) : info[this.state(source())].label));
       this.live.push(() => colored(badge, this.state(source())));
       return badge;
     }
     private connection(source: DeviceSource) {
       const labels = { online: 'Erreichbar', offline: 'Offline', unknown: 'Erreichbarkeit unbekannt' };
-      const tag = this.text('span', 'reach', () => labels[reachability(this._h, source(), this.c)]);
-      this.live.push(() => { tag.dataset.reach = reachability(this._h, source(), this.c); });
+      const tag = this.text('span', 'reach', () => labels[this.reachable(source())]);
+      this.live.push(() => { tag.dataset.reach = this.reachable(source()); });
       return tag;
     }
     private row(source: DeviceSource, f: keyof typeof rowIcons, clickable: boolean) {
-      const row = clickable ? button('', () => more(this, source().entities[f]), 'row datum') : el('span', 'row');
-      if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = !source().entities[f]; });
+      const row = clickable ? button('', () => this.more(source().entities[f]), 'row datum') : el('span', 'row');
+      if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
       row.append(icon(rowIcons[f]), el('span', 'row-label', fields[f]), this.text('span', 'reading', () => this.value(source(), f)));
-      if (f === 'battery') this.live.push(() => { row.classList.toggle('low', lowBattery(this._h, source(), this.c)); });
+      if (f === 'battery') this.live.push(() => { row.classList.toggle('low', this.preview ? this.state(source())==='battery' : lowBattery(this._h,source(),this.c)); });
       return row;
     }
     private metric(source: DeviceSource, f: typeof metricFields[number]) {
-      const node = button('', () => more(this, source().entities[f]), 'metric');
+      const node = button('', () => this.more(source().entities[f]), 'metric');
       node.append(icon(f), el('small', '', fields[f]), this.text('strong', '', () => this.value(source(), f)));
-      this.live.push(() => { node.disabled = !source().entities[f]; });
+      this.live.push(() => { node.disabled = Boolean(this.preview) || !source().entities[f]; });
       return node;
     }
 
@@ -236,17 +314,18 @@ namespace Rauchmelder {
       const extra = el('div', 'details-extra');
       for (const f of ['smoke', 'alarm', 'sensitivity', 'heartbeat', 'pre_alarm', 'self_test'] as Field[]) {
         const safeDetails = f !== 'alarm' && f !== 'self_test';
-        const row = safeDetails ? button('', () => { dialog.close(); more(this, source().entities[f]); }, 'extra-row') : el('div', 'extra-row');
+        const row = safeDetails ? button('', () => { dialog.close(); this.more(source().entities[f]); }, 'extra-row') : el('div', 'extra-row');
         row.append(el('span', '', fields[f]), this.text('strong', '', () => this.value(source(), f)));
-        if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = !source().entities[f]; });
+        if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
         extra.append(row);
       }
-      const single = el('div', 'single-actions');
-      for (const a of ['self_test', 'burglar', 'stop'] as Action[]) single.append(this.actionButton(() => [source()], a));
-      dialog.append(this.text('h3', '', () => source().name), extra, single);
-      const open = button('', () => dialog.showModal(), 'icon-button details-open');
-      open.setAttribute('aria-label', 'Weitere Entitäten, Einstellungen und Einzelaktionen');
-      open.append(icon('detail'));
+      dialog.append(this.text('h3', '', () => source().name), extra);
+      const selfTest = el('div','device-test');
+      selfTest.append(this.actionButton(() => [source()],'self_test'),
+        el('small','','Der Selbsttest am Gerät kann die Sirene auslösen.'));
+      dialog.append(selfTest);
+      const open = button('', () => dialog.showModal(), 'control details-open');
+      open.append(icon('settings'),document.createTextNode('Details & Einstellungen'));
       const top = el('div', 'detail-top');
       const data = el('div', 'detail-data');
       const title = el('div', 'device-heading');
@@ -255,17 +334,18 @@ namespace Rauchmelder {
       title.append(photo(assets.ceiling, 'device-symbol'), titleWords);
       const report = el('div', 'detail-state');
       report.append(this.badge(source), this.connection(source));
-      const siren = button('', () => more(this, source().entities.siren_state), 'siren-state');
-      siren.append(this.text('span', '', () => 'Sirene · ' + this.value(source(), 'siren_state')));
-      this.live.push(() => { siren.disabled = !source().entities.siren_state; });
-      data.append(title, report, siren);
+      const siren = button('', () => this.more(source().entities.siren_state), 'siren-state');
+      siren.append(this.text('span', '', () => 'Sirene laut Home Assistant · ' + this.sirenText(source())));
+      this.live.push(() => { siren.disabled = Boolean(this.preview) || !source().entities.siren_state; });
+      this.live.push(() => colored(box,this.state(source())));
+      data.append(title, report, siren, this.text('small','request-note',() => this.requestText(source())));
       for (const f of ['battery', 'linkquality', 'last_seen'] as const) data.append(this.row(source, f, true));
       const product = el('div', 'product');
       product.append(photo(assets.detector, 'device-photo', 'Rauchwarnmelder von unten'));
       top.append(data, product);
       const metrics = el('div', 'metrics');
       for (const f of metricFields) metrics.append(this.metric(source, f));
-      box.append(open, top, metrics);
+      box.append(top,metrics,open);
       return box;
     }
 
@@ -274,7 +354,8 @@ namespace Rauchmelder {
       const head = el('div', 'section-head');
       const add = button('', () => this.addDevice(), 'control add-small');
       add.append(icon('plus'), document.createTextNode('Melder hinzufügen'));
-      head.append(el('h2', '', 'Alle Rauchmelder'), el('span', 'count', this.c.devices.length + ' Melder'), add);
+      head.append(el('h2', '', 'Alle Rauchmelder'), this.text('span','count',() => this.totals.total + ' Melder'));
+      if (!this.preview) head.append(add);
       const tiles = el('div', 'tiles');
       for (const d of this.c.devices) {
         const source = () => d;
@@ -284,7 +365,11 @@ namespace Rauchmelder {
         title.append(photo(assets.ceiling, 'device-symbol'), el('strong', '', d.name), icon('chevron'));
         const report = el('span', 'tile-status');
         report.append(this.badge(source), this.connection(source));
-        tile.append(title, report);
+        tile.append(title, report, this.text('small','request-note',() =>
+          get(this._h,d,'siren_state')?.state === 'silenced' && this.state(d) !== 'silenced' ? info.silenced.label : ''));
+        tile.append(this.text('small','duplicate-note', () =>
+          alreadyAssigned(this.source,this.c.devices,d,{smoke:d.entities.smoke,deviceId:d.registry_id})
+            ? 'Doppelte Gerätezuordnung' : ''));
         for (const f of ['battery', 'linkquality', 'last_seen'] as const) tile.append(this.row(source, f, false));
         const foot = el('span', 'tile-footer');
         for (const f of ['temperature', 'humidity', 'aqi'] as const) {
@@ -298,115 +383,297 @@ namespace Rauchmelder {
       }
       const addTile = button('', () => this.addDevice(), 'add');
       addTile.append(icon('plus'), el('strong', '', 'Weiteren Rauchmelder hinzufügen'));
-      tiles.append(addTile);
-      section.append(head, tiles);
+      if (!this.preview) tiles.append(addTile);
+      const duplicates = this.text('p','duplicate-note', () => this.totals.duplicates
+        ? this.totals.duplicates + ' doppelte Zuordnung(en). Bitte im Karteneditor prüfen.' : '');
+      section.append(head, duplicates, tiles);
       return section;
     }
+    private decision(device: Device, action: Action) {
+      return assessCommand(this.source,device,this.c,action);
+    }
+
+    private registeredDevice(device: Device, action: Action) {
+      const key = action === 'stop' ? 'alarm' : 'smoke';
+      return this.source?.entities?.[device.entities[key] || '']?.device_id || undefined;
+    }
+
+    private targetLabel(device: Device) {
+      return this.c.devices.some(other => other.id !== device.id && other.name === device.name)
+        ? device.name + ' (' + (device.entities.smoke || device.id) + ')' : device.name;
+    }
+
+    private plan(targets: Device[], action: Action) {
+      return targets.map(device => ({
+        device, label:this.targetLabel(device), decision:this.decision(device,action),
+        deviceId:this.registeredDevice(device,action)
+      }));
+    }
+
     private async act(targets: Device[], action: Action) {
-      if (this.busy || !targets.length) return;
+      if (this.preview || this.busy || !targets.length) return;
       const config = this.c;
-      if (!targets.every(d => command(this._h, d, config, action))) return;
-      const names = targets.map(d => d.name).join(', ');
-      const warning = action === 'stop' ? '' : ' Die Sirene kann laut ertönen.';
-      if (!window.confirm(actionText[action] + ' für ' + names + '?' + warning)) return;
+      const epoch = this.connectionEpoch;
+      const plan = this.plan(targets,action);
+      const eligible = plan.filter(({decision}) => 'command' in decision);
+      if (!eligible.length) return;
+      const skipped = plan.flatMap(({label,decision}) => 'reason' in decision
+        ? [label + ' · ' + commandReasons[decision.reason]] : []);
+      const confirmation = [actionText[action] + '?'];
+      if (action !== 'stop') confirmation.push('Die Sirene kann laut ertönen.');
+      if (action === 'stop') confirmation.push('Nativer Stopp für die Sirene. Das Gerät entscheidet über die Stummschaltung. Die Rauchmeldung bleibt maßgeblich.');
+      if (action === 'fire') confirmation.push('Manueller Test der Feueralarmsirene.');
+      confirmation.push('Ansteuern: ' + eligible.map(({label}) => label).join(', '));
+      if (skipped.length) confirmation.push('Überspringen:\n' + skipped.join('\n'));
+      if (!window.confirm(confirmation.join('\n\n'))) return;
+
       this.busy = true;
-      this.message = 'Befehl wird übermittelt …';
+      this.message = 'Befehle werden übermittelt …';
       this.refresh(true);
       const sent: string[] = [];
-      let pending = '';
+      const failed: string[] = [];
       try {
-        for (const d of targets) {
-          pending = d.name;
-          if (!this.isConnected || this.c !== config) throw new Error('Konfiguration geändert');
-          const h = this._h;
-          const cmd = command(h, d, config, action);
-          if (!h || !cmd) throw new Error('Zustand geändert');
-          await h.callService(cmd.domain, cmd.service, cmd.data);
-          sent.push(d.name);
+        for (const {device,deviceId,label} of eligible) {
+          if (!this.isConnected || this.c !== config || this.connectionEpoch !== epoch) {
+            skipped.push(label + ' · Karte, Verbindung oder Konfiguration geändert.');
+            continue;
+          }
+          if (this.registeredDevice(device,action) !== deviceId) {
+            skipped.push(label + ' · Gerätezuordnung seit der Bestätigung geändert.');
+            continue;
+          }
+          const hass = this._h;
+          const decision = this.decision(device,action);
+          if ('reason' in decision || !hass) {
+            skipped.push(label + ' · ' + commandReasons['reason' in decision ? decision.reason : 'unknown']);
+            continue;
+          }
+          const {domain,service,data} = decision.command;
+          const request: Request = {action,sent:false};
+          this.requests.set(device.id,request);
+          try {
+            await hass.callService(domain,service,data);
+            request.sent = true;
+            sent.push(label);
+          } catch {
+            if (this.requests.get(device.id) === request) this.requests.delete(device.id);
+            failed.push(label);
+          }
         }
-        this.message = 'Übermittelt an ' + sent.join(', ') + '. Gerätezustand zur Bestätigung prüfen.';
-      } catch {
-        this.message = 'Bei ' + pending + ' abgebrochen. ' + sent.length + ' von ' + targets.length + ' Befehlen übermittelt. Gerätezustände prüfen.';
       } finally {
+        this.message = [
+          'Übermittelt (' + sent.length + ')' + (sent.length ? ': ' + sent.join(', ') : '.'),
+          'Fehlgeschlagen (' + failed.length + ')' + (failed.length ? ': ' + failed.join(', ') : '.'),
+          'Übersprungen (' + skipped.length + ')' + (skipped.length ? ': ' + skipped.join(' | ') : '.'),
+          'Der gemeldete Gerätezustand bleibt maßgeblich.'
+        ].join('\n');
         this.busy = false;
         this.refresh(true);
       }
     }
-    private actionButton(targets: () => Device[], a: Action) {
-      const b = button('', () => void this.act(targets(), a), 'action control');
-      b.dataset.action = a;
-      b.append(icon(actionIcons[a]), document.createTextNode(actionText[a]));
+
+    private actionButton(targets: () => Device[], action: Action) {
+      const choice = el('div','action-choice');
+      const reason = el('small','action-reason');
+      reason.id = 'action-reason-' + ++this.reasonSerial;
+      const control = button('', () => void this.act(targets(),action),'action control');
+      control.dataset.action = action;
+      control.setAttribute('aria-describedby',reason.id);
+      control.append(icon(actionIcons[action]),document.createTextNode(actionText[action]));
       this.live.push(() => {
-        const selected = targets();
-        b.disabled = this.busy || !selected.length || !selected.every(d => command(this._h, d, this.c, a));
+        const list = targets();
+        const reasons: CommandReason[] = [];
+        let available = 0;
+        if (this.preview) reasons.push('preview');
+        else if (this.busy) reasons.push('busy');
+        else if (!list.length) reasons.push('none');
+        else for (const {decision} of this.plan(list,action)) {
+          if ('reason' in decision) reasons.push(decision.reason);
+          else available++;
+        }
+        control.disabled = !available;
+        const text = available && reasons.length
+          ? available + ' geeignet, ' + reasons.length + ' werden übersprungen'
+          : [...new Set(reasons)].map(key => commandReasons[key]).join(' ');
+        if (reason.textContent !== text) reason.textContent = text;
       });
-      return b;
+      choice.append(control,reason);
+      return choice;
     }
+    private reasonSerial = 0;
 
     private alarm() {
-      const alarm = el('section', 'panel alarm');
-      const dialog = this.modal('Alarm & Sirene');
-      const group = el('fieldset', 'group-devices');
-      group.append(el('legend', '', 'Melder für gemeinsame Befehle'));
-      for (const d of this.c.devices) {
-        const check = el('input');
-        check.type = 'checkbox';
-        check.checked = this.group.has(d.id);
-        check.disabled = d.group_enabled === false;
-        check.addEventListener('change', () => {
-          if (check.checked) this.group.add(d.id);
-          else this.group.delete(d.id);
+      const alarm = el('section','panel alarm');
+      const title = el('div','alarm-title');
+      const words = el('div');
+      const siren = () => {
+        const states = this.c.devices.map(device => {
+          if (this.preview) return this.state(device);
+          const reported = sirenStatus(get(this._h,device,'siren_state'));
+          if (['fire','pre','burglar','test','silenced'].includes(reported)) return reported;
+          const connection = this.reachable(device);
+          return connection === 'online' ? reported : connection;
+        });
+        return states.reduce<Status>((a,b) => info[b].rank > info[a].rank ? b : a, states.length ? 'ok' : 'unknown');
+      };
+      words.append(el('h2','','Manuelle Sirenensteuerung'));
+      title.append(icon('bell'),words);
+      const report = el('div','alarm-report');
+      const statusNote = this.text('strong','alarm-status', () => siren() === 'ok'
+        ? 'Sirenen in Ruhe' : info[siren()].label);
+      this.live.push(() => colored(statusNote,siren()));
+      const smokeNote = this.text('small','request-note', () => this.totals.states.includes('smoke')
+        ? this.preview ? 'Simulierter Rauchstatus' : 'Rauch erkannt · lokale Warnung hat Vorrang' : '');
+      report.append(statusNote,smokeNote);
+      alarm.append(title,report);
+      if (this.preview) return alarm;
+
+      const selection = this.modal('Melder frei auswählen');
+      const group = el('fieldset','group-devices');
+      group.append(el('legend','','Teilnehmende Rauchmelder'));
+      for (const device of this.c.devices) {
+        const checkbox = el('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = this.group.has(device.id);
+        checkbox.disabled = device.group_enabled === false;
+        checkbox.addEventListener('change', () => {
+          if (checkbox.checked) this.group.add(device.id);
+          else this.group.delete(device.id);
           this.refresh(true);
         });
         const label = el('label');
-        label.append(check, document.createTextNode(d.name));
+        label.append(checkbox,document.createTextNode(this.targetLabel(device) + (checkbox.disabled ? ' · im Editor ausgeschlossen' : '')));
         group.append(label);
       }
-      dialog.append(group, el('p', 'muted', this.c.controls ? 'Manuelle Sirenenbedienung aktiviert.' : 'Manuelle Sirenenbedienung im Karteneditor deaktiviert.'));
-      const panel = this.c.alarm_panel;
-      const panelNames: Record<string, string> = { disarmed: 'Unscharf', armed_away: 'Scharf bei Abwesenheit', armed_home: 'Scharf bei Anwesenheit', armed_night: 'Nachts scharf', armed_vacation: 'Urlaubsmodus', armed_custom_bypass: 'Teilscharf', pending: 'Auslöseverzögerung', arming: 'Wird scharf geschaltet', disarming: 'Wird unscharf geschaltet', triggered: 'Alarm ausgelöst', unavailable: 'Nicht verfügbar', unknown: 'Unbekannt' };
-      const panelStatus = () => {
-        const state = panel && this._h?.states[panel]?.state;
-        return !panel ? 'Alarmanlage nicht eingerichtet' : 'Alarmanlage · ' + (state && Object.hasOwn(panelNames, state) ? panelNames[state] : 'Unbekannt');
-      };
-      dialog.append(this.text('p', '', panelStatus));
-      if (panel && this.c.panel_controls) dialog.append(button('Alarmanlage in Home Assistant öffnen', () => {
-        dialog.close();
-        more(this, panel);
-      }, 'control'));
-      const title = el('div', 'alarm-title');
-      const words = el('div');
-      words.append(el('h2', '', 'Alarm & Sirene'), this.text('small', '', () => {
-        const sirens = this.c.devices.map(d => get(this._h, d, 'siren_state')?.state);
-        if (!sirens.length) return 'Keine Sirene eingerichtet';
-        const inUse = sirens.filter(s => ['fire', 'pre_alarm', 'burglar', 'self_test'].includes(s || '')).length;
-        if (inUse) return 'Sirenen aktiv gemeldet: ' + inUse;
-        return sirens.every(s => s === 'clear') && this.totals.online === sirens.length ? 'Sirenen in Ruhe' : 'Sirenenstatus unvollständig';
-      }));
-      title.append(icon('bell'), words);
-      const statusNote = this.text('strong', 'alarm-status', () => {
-        if (!this.c.devices.length) return 'Keine Statusmeldungen';
-        if (this.totals.alarms) return this.totals.alarms + (this.totals.alarms === 1 ? ' Alarm' : ' Alarme');
-        if (this.totals.states.some(s => s === 'unknown' || s === 'offline')) return 'Status unvollständig';
-        return 'Kein Alarm gemeldet';
+      selection.append(group,button('Auswahl verwenden', () => {
+        this.groupMode = 'selection';
+        selection.close();
+        this.refresh(true);
+      }, 'control use-selection'));
+      const single = this.modal('Sirenensteuerung für einzelnen Melder');
+      single.append(this.text('h3','',() => this.selected?.name || 'Kein Melder ausgewählt'));
+      const singleActions = el('div','single-actions');
+      const selected = () => this.selected ? [this.selected] : [];
+      for (const action of actions) singleActions.append(this.actionButton(selected,action));
+      const feedback = this.text('p','message',() => this.message);
+      feedback.setAttribute('role','status');
+      single.append(singleActions,this.text('p','message',() => this.message));
+      const controls = el('div','alarm-actions');
+      const groupHeading = el('div','alarm-tools');
+      const select = button('Melder frei auswählen',() => selection.showModal(),'control group-open');
+      const all = button('Alle freigegebenen Melder',() => { this.groupMode = 'all'; this.refresh(true); },'control all-open');
+      const singleButton = button('Einzelner Rauchmelder',() => single.showModal(),'control single-open');
+      this.live.push(() => {
+        select.setAttribute('aria-pressed',String(this.groupMode === 'selection'));
+        all.setAttribute('aria-pressed',String(this.groupMode === 'all'));
       });
-      this.live.push(() => colored(statusNote, this.totals.worst));
-      const summaryGroup = el('div', 'alarm-report');
-      summaryGroup.append(statusNote);
-      if (panel) summaryGroup.append(this.text('small', '', panelStatus));
-      const targets = () => this.c.devices.filter(d => this.group.has(d.id));
-      const actions = el('div', 'alarm-actions');
-      for (const a of ['self_test', 'burglar', 'stop'] as Action[]) actions.append(this.actionButton(targets, a));
-      const settings = button('', () => dialog.showModal(), 'control group-open');
-      settings.append(icon('settings'), document.createTextNode('Auswahl'));
-      actions.append(settings);
-      const feedback = this.text('p', 'message', () => this.message);
-      feedback.setAttribute('role', 'status');
-      alarm.append(title, summaryGroup, actions, feedback);
+      const targets = () => this.c.devices.filter(device => device.group_enabled !== false &&
+        (this.groupMode === 'all' || this.group.has(device.id)));
+      const targetNames = this.text('small','group-targets',() => {
+        const names = targets().map(device => this.targetLabel(device)).join(', ');
+        return (this.groupMode === 'all' ? 'Alle freigegebenen Melder' : 'Freie Auswahl') + ' · ' + (names || 'Kein Melder ausgewählt');
+      });
+      groupHeading.append(singleButton,select,all,targetNames);
+      for (const action of actions) controls.append(this.actionButton(targets,action));
+      if (!this.c.controls) {
+        controls.classList.add('controls-locked');
+        groupHeading.append(el('small','',commandReasons.disabled));
+      }
+      alarm.append(groupHeading,controls,feedback);
       return alarm;
+    }
+
+    private alarmPanel() {
+      const id = this.c.alarm_panel;
+      if (this.preview ? !this.previewPanel : !id || !this.c.show_alarm_panel) return;
+      const panel = el('section','panel alarm-panel');
+      const state = () => id ? this._h?.states[id] : undefined;
+      const panelState = () => this.preview ? this.previewPanel : state()?.state;
+      const label = this.text('strong','alarm-status', () => {
+        const value = panelState();
+        const name = value && Object.hasOwn(panelNames,value) ? panelNames[value] : 'Status unbekannt';
+        return this.preview ? name + ' (simuliert)' : name;
+      });
+      this.live.push(() => {
+        const value = panelState();
+        colored(label, value === 'triggered' ? 'burglar' : value === 'pending' || value === 'arming' ? 'pre'
+          : value === 'unavailable' ? 'offline' : value && value !== 'unknown' && Object.hasOwn(panelNames,value) ? 'ok' : 'unknown');
+      });
+      panel.append(el('h2','','Alarmanlage'),label);
+      if (!this.preview && id && this.c.panel_controls) this.addNativeAlarmControls(panel,id,state);
+      return panel;
+    }
+
+    private addNativeAlarmControls(panel: HTMLElement, id: string, state: () => State | undefined) {
+      const container = el('div','native-alarm');
+      const modes = () => supportedArmingOptions(state());
+      panel.append(this.text('small','request-note',() => {
+        const current = state();
+        if (!known(current)) return 'Bedienung bei unbekanntem Anlagenzustand gesperrt.';
+        if (current.state !== 'disarmed') return 'Bedienoption · Unscharf';
+        const available = modes().map(mode => mode.label);
+        return available.length ? 'Bedienoptionen · ' + available.join(', ') : '';
+      }));
+      let native: NativeAlarmCard | undefined;
+      let configured = '';
+      let pending = false;
+      let expanded = false;
+      container.hidden = true;
+      const sync = () => {
+        if (!native || !this._h) return;
+        const states = modes().map(mode => mode.key);
+        const key = states.join(',');
+        if (key !== configured) {
+          native.setConfig({ type:'alarm-panel', entity:id, states });
+          configured = key;
+        }
+        native.hass = this._h;
+        container.hidden = !expanded || !known(state());
+      };
+      const open = button('In Home Assistant bedienen',async () => {
+        if (pending || this.preview || !known(state())) return;
+        if (native) { expanded = !expanded; sync(); return; }
+        const config = this.c;
+        const helpers = (window as Window & {loadCardHelpers?: () => Promise<AlarmHelpers>}).loadCardHelpers;
+        if (!helpers) { this.more(id); return; }
+        pending = true;
+        try {
+          const loader = await helpers.call(window);
+          if (!this.isConnected || this.c !== config || !known(state())) return;
+          const states = modes().map(mode => mode.key);
+          const element = loader.createCardElement({type:'alarm-panel',entity:id,states});
+          if (element.localName === 'hui-alarm-panel-card' && !customElements.get(element.localName)) {
+            let timeout: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                customElements.whenDefined(element.localName),
+                new Promise((_,reject) => { timeout = setTimeout(() => reject(new Error('HA card unavailable')),5000); })
+              ]);
+            } finally {
+              clearTimeout(timeout);
+            }
+          }
+          if (!this.isConnected || this.c !== config || !known(state())) return;
+          if (element.localName === 'hui-error-card' || typeof element.setConfig !== 'function') {
+            throw new Error('HA alarm control unavailable');
+          }
+          native = element;
+          configured = states.join(',');
+          expanded = true;
+          sync();
+          container.replaceChildren(native);
+        } catch {
+          if (this.isConnected && this.c === config) this.more(id);
+        } finally {
+          pending = false;
+        }
+      },'control');
+      this.live.push(() => { open.disabled = !known(state()); if (native) sync(); });
+      panel.append(open,container);
     }
     private build() {
       this.live = [];
+      this.reasonSerial = 0;
       this.dialogs = el('div', 'dialogs');
       const style = el('style');
       style.textContent = css;
@@ -421,7 +688,10 @@ namespace Rauchmelder {
       card.classList.toggle('compact', c.mobile_compact);
       const upper = el('div', 'upper');
       upper.append(this.house(), this.detail());
+      if (this.preview) card.append(el('strong','preview-warning','VISUELLER TEST – KEIN ECHTER ALARM'));
       card.append(this.header(), this.overview(), upper, this.overviewTiles(), this.alarm());
+      const panel = this.alarmPanel();
+      if (panel) card.append(panel);
       this.root.replaceChildren(style, card, this.dialogs);
       this.refresh(true);
     }

@@ -8,7 +8,7 @@ namespace Rauchmelder {
   } as const;
   export type Field = keyof typeof fields;
   const profileFields = Object.keys(fields) as Field[];
-  export type State = {state: string; attributes: Record<string, unknown>; last_updated?: string; last_reported?: string};
+  export type State = {state: string; attributes: Record<string, unknown>; last_updated?: string; last_reported?: string; last_changed?: string};
   export type RegistryEntry = {
     device_id?: string | null; entity_id?: string; name?: string | null; original_name?: string | null;
     unique_id?: string; device_class?: string | null; original_device_class?: string | null;
@@ -21,6 +21,55 @@ namespace Rauchmelder {
     callWS?<T>(request: Record<string, unknown>): Promise<T>;
     callService(domain:string, service:string, data:Record<string, unknown>): Promise<unknown>;
   };
+  export class EntityRegistryView {
+    private connection?: Hass['connection'];
+    private provider?: Hass['callWS'];
+    private full?: Record<string, RegistryEntry>;
+    private display?: Hass['entities'];
+    private combined?: Hass['entities'];
+    private request?: object;
+    private sawDisplay = false;
+
+    reset() {
+      this.full = undefined;
+      this.display = undefined;
+      this.combined = undefined;
+      this.request = undefined;
+      this.sawDisplay = false;
+    }
+
+    update(h: Hass, changed: () => void) {
+      if (h.connection !== this.connection || (!h.connection && h.callWS !== this.provider) ||
+          h.connected === false || h.connection?.connected === false) this.reset();
+      this.connection = h.connection;
+      this.provider = h.callWS;
+      if (!h.callWS || this.request || h.connected === false || h.connection?.connected === false) return;
+      const request = this.request = {};
+      void h.callWS<RegistryEntry[]>({type:'config/entity_registry/list'}).then(entries => {
+        if (this.request !== request || !Array.isArray(entries)) return;
+        this.full = Object.fromEntries(entries.filter(entry => entityId(entry.entity_id)).map(entry => [entry.entity_id, entry]));
+        this.combined = undefined;
+        changed();
+      }).catch(() => {
+        // The compact registry supplied by HA is still available to users without registry access.
+      });
+    }
+
+    source(h?: Hass): Hass | undefined {
+      if (!h || !this.full) return h;
+      if (h.entities && Object.keys(h.entities).length) this.sawDisplay = true;
+      if (!this.sawDisplay) return {...h, entities:this.full};
+      if (!this.combined || h.entities !== this.display) {
+        this.display = h.entities;
+        // HA's live display registry is authoritative for membership and removals.
+        this.combined = Object.fromEntries(Object.entries(h.entities || {}).map(([id, entry]) => [
+          id, {...this.full?.[id], ...entry, device_id:entry.device_id,
+            translation_key:entry.translation_key ?? this.full?.[id]?.translation_key}
+        ]));
+      }
+      return {...h, entities:this.combined};
+    }
+  }
   export type Position = { x:number; y:number; mobile_x?:number; mobile_y?:number };
   export type Room = Position & { id:string; name:string; device_id?:string };
   export type Device = Position & {
@@ -30,17 +79,36 @@ namespace Rauchmelder {
   export type Config = {
     type:string; title:string; house_image:string; devices:Device[]; rooms:Room[];
     controls:boolean; animations:boolean; battery_warning:number; max_age_minutes:number;
-    alarm_panel?:string; panel_controls:boolean;
+    alarm_panel?:string; panel_controls:boolean; show_alarm_panel:boolean;
     desktop_width:number; desktop_font:number; desktop_tile_width:number;
     mobile_font:number; mobile_columns:1|2; mobile_compact:boolean;
   };
-  export type Status = 'fire'|'pre'|'burglar'|'test'|'offline'|'unknown'|'battery'|'ok';
+  export type Status = 'smoke'|'fire'|'pre'|'burglar'|'test'|'offline'|'unknown'|'battery'|'silenced'|'ok';
   export const info:Record<Status,{label:string;color:string;rank:number}> = {
-    fire:{label:'Rauchalarm',color:'#ff505b',rank:8}, pre:{label:'Voralarm',color:'#ffad42',rank:7},
+    smoke:{label:'Rauch erkannt',color:'#ff505b',rank:9}, fire:{label:'Feueralarmsirene gemeldet',color:'#ff505b',rank:8}, pre:{label:'Voralarm',color:'#ffad42',rank:7},
     burglar:{label:'Einbruchalarm',color:'#bf86ff',rank:6}, test:{label:'Selbsttest',color:'#55c6ff',rank:3},
     offline:{label:'Nicht erreichbar',color:'#a2a9b0',rank:5}, unknown:{label:'Status unbekannt',color:'#a2a9b0',rank:4},
-    battery:{label:'Batteriewarnung',color:'#f3d45d',rank:2}, ok:{label:'Kein Rauch gemeldet',color:'#5bf58b',rank:1}
+    battery:{label:'Batteriewarnung',color:'#f3d45d',rank:2}, silenced:{label:'Sirene stumm gemeldet',color:'#a2a9b0',rank:1.5}, ok:{label:'Kein Rauch gemeldet',color:'#5bf58b',rank:1}
   };
+  export function previewLabel(state: Status) {
+    if (state === 'ok') return 'Normalbetrieb';
+    if (state === 'smoke') return 'Rauch-/Feueralarm';
+    return info[state].label;
+  }
+
+  export function sirenStatus(state: State | undefined): Status {
+    switch (state?.state) {
+      case 'fire': return 'fire';
+      case 'pre_alarm': return 'pre';
+      case 'burglar': return 'burglar';
+      case 'self_test': return 'test';
+      case 'silenced': return 'silenced';
+      case 'clear': return 'ok';
+      case 'unavailable': return 'offline';
+      default: return 'unknown';
+    }
+  }
+
   export const domain = (field:Field) => field === 'smoke' ? 'binary_sensor'
     : ['alarm','sensitivity'].includes(field) ? 'select'
     : ['heartbeat','pre_alarm','self_test'].includes(field) ? 'switch' : 'sensor';
@@ -98,7 +166,7 @@ namespace Rauchmelder {
       type:'custom:rauchmelder-card', title:typeof raw.title==='string' ? raw.title : 'Rauchmelder-Zentrale',
       house_image:localImage(raw.house_image), devices, rooms, controls:raw.controls===true,
       animations:raw.animations!==false, battery_warning:bounded(raw.battery_warning,0,100,20),
-      max_age_minutes:bounded(raw.max_age_minutes,0,10080,1500), panel_controls:raw.panel_controls===true,
+      max_age_minutes:bounded(raw.max_age_minutes,0,10080,1500), panel_controls:raw.panel_controls===true, show_alarm_panel:raw.show_alarm_panel!==false,
       desktop_width:bounded(raw.desktop_width,900,3200,1400), desktop_font:bounded(raw.desktop_font,80,150,100),
       desktop_tile_width:bounded(raw.desktop_tile_width,160,320,205), mobile_font:bounded(raw.mobile_font,80,150,100),
       mobile_columns:raw.mobile_columns===2 ? 2 : 1, mobile_compact:raw.mobile_compact===true,
@@ -120,12 +188,21 @@ namespace Rauchmelder {
     return battery !== undefined && battery <= c.battery_warning;
   }
   export type Reachability = 'online'|'offline'|'unknown';
+  export function availabilityAssignment(h: Hass | undefined, d: Device): 'ok'|'missing'|'unverified' {
+    if (!d.availability) return 'ok';
+    const device = h?.entities?.[d.entities.smoke || '']?.device_id;
+    const assigned = h?.entities?.[d.availability]?.device_id;
+    if (assigned && (device || d.registry_id) && assigned !== (device || d.registry_id)) return 'missing';
+    return device && assigned ? 'ok' : 'unverified';
+  }
   export function reachability(h:Hass|undefined,d:Device,c:Config,now=Date.now()):Reachability {
     if (!h) return 'unknown';
     if (h.connected===false || h.connection?.connected===false) return 'offline';
     const smoke=get(h,d,'smoke'), siren=get(h,d,'siren_state');
+    if (smoke?.state==='unavailable' || siren?.state==='unavailable') return 'offline';
+    if (availabilityAssignment(h,d) !== 'ok') return 'unknown';
     const available = d.availability ? h.states[d.availability]?.state : undefined;
-    if (available==='off' || available==='unavailable' || smoke?.state==='unavailable' || siren?.state==='unavailable') return 'offline';
+    if (available==='off' || available==='unavailable') return 'offline';
     if (d.availability && available!=='on') return 'unknown';
     if (c.max_age_minutes>0) {
       const seen = get(h,d,'last_seen');
@@ -149,25 +226,72 @@ namespace Rauchmelder {
   }
   export function status(h:Hass|undefined,d:Device,c:Config,now=Date.now()):Status {
     const smoke=get(h,d,'smoke'), mode=get(h,d,'siren_state')?.state;
-    if (smoke?.state==='on' || mode==='fire') return 'fire';
+    if (smoke?.state==='on') return 'smoke';
+    if (mode==='fire') return 'fire';
     if (mode==='pre_alarm') return 'pre';
     if (mode==='burglar') return 'burglar';
     const connection = reachability(h,d,c,now);
     if (connection!=='online') return connection;
-    if (smoke?.state!=='off' || !['clear','self_test'].includes(mode || '')) return 'unknown';
+    if (smoke?.state!=='off' || !['clear','self_test','silenced'].includes(mode || '')) return 'unknown';
     if (mode==='self_test') return 'test';
     if (lowBattery(h,d,c)) return 'battery';
     if (d.entities.battery && batteryLevel(get(h,d,'battery'))===undefined) return 'unknown';
-    return 'ok';
+    return mode==='silenced' ? 'silenced' : 'ok';
   }
-  export function summary(h:Hass|undefined,c:Config,now=Date.now()) {
-    const states=c.devices.map(d=>status(h,d,c,now));
+  export const alarmStatus = (state: Status) => ['smoke','fire','pre','burglar'].includes(state);
+
+  function identityKeys(h: Hass | undefined, item: DiscoverySource): string[] {
+    const smoke = item.smoke;
+    const deviceId = (smoke && h?.entities?.[smoke]?.device_id) || item.deviceId;
+    return [...(deviceId ? ['device:' + deviceId] : []), ...(smoke ? ['smoke:' + smoke] : [])];
+  }
+
+  function deviceSource(device: Device): DiscoverySource {
+    return { deviceId: device.registry_id, smoke: device.entities.smoke };
+  }
+
+  export function deviceGroups(h: Hass | undefined, devices: Device[]): Device[][] {
+    const byKey = new Map<string, Set<Device>>();
+    const groups = new Set<Set<Device>>();
+    for (const device of devices) {
+      const keys = identityKeys(h, deviceSource(device));
+      const group = new Set([device]);
+      for (const key of keys) {
+        const previous = byKey.get(key);
+        if (!previous || !groups.delete(previous)) continue;
+        for (const member of previous) group.add(member);
+      }
+      for (const member of group) {
+        for (const key of identityKeys(h, deviceSource(member))) byKey.set(key, group);
+      }
+      groups.add(group);
+    }
+    return Array.from(groups, group => [...group]);
+  }
+
+  export function alreadyAssigned(h: Hass | undefined, devices: Device[], current: Device, choice: DiscoverySource) {
+    const keys = identityKeys(h, choice);
+    return devices.some(device => device.id !== current.id &&
+      identityKeys(h, deviceSource(device)).some(key => keys.includes(key)));
+  }
+
+  export function summary(h: Hass | undefined, c: Config, now = Date.now(), preview?: ReadonlyMap<string, Status>) {
+    const statuses = new Map(c.devices.map(d => [d.id, preview ? preview.get(d.id) ?? 'unknown' : status(h,d,c,now)]));
+    const states = [...statuses.values()];
+    const groups = deviceGroups(h,c.devices);
+    const online = groups.filter(group => group.some(d => preview
+      ? !['unknown','offline'].includes(statuses.get(d.id)!)
+      : reachability(h,d,c,now)==='online')).length;
     return {
-      states,worst:states.reduce<Status>((a,b)=>info[b].rank>info[a].rank ? b : a,states.length ? 'ok' : 'unknown'),
-      normal:states.filter(s=>s==='ok').length,alarms:states.filter(s=>['fire','pre','burglar'].includes(s)).length,
-      online:c.devices.filter(d=>reachability(h,d,c,now)==='online').length,
-      offline:states.filter(s=>s==='offline' || s==='unknown').length,
-      batteries:c.devices.filter(d=>lowBattery(h,d,c)).length
+      states, total: groups.length, duplicates: c.devices.length - groups.length,
+      worst: states.reduce<Status>((a,b)=>info[b].rank>info[a].rank ? b : a,states.length ? 'ok' : 'unknown'),
+      normal: groups.filter(group => group.every(d => statuses.get(d.id)==='ok')).length,
+      alarms: groups.filter(group => group.some(d => alarmStatus(statuses.get(d.id)!))).length,
+      online,
+      offline: groups.filter(group => group.every(d => ['offline','unknown'].includes(statuses.get(d.id)!) ||
+        (!preview && reachability(h,d,c,now)!=='online'))).length,
+      batteries: groups.filter(group => group.some(d => preview
+        ? statuses.get(d.id)==='battery' : lowBattery(h,d,c))).length
     };
   }
   const numberFormat = new Intl.NumberFormat('de-DE',{maximumFractionDigits:2});
@@ -281,37 +405,114 @@ namespace Rauchmelder {
     return discover(h,{smoke}).entities;
   }
 
-  export type Action = 'burglar'|'self_test'|'stop';
-  export function command(h:Hass|undefined,d:Device,c:Config,a:Action):{domain:string;service:string;data:Record<string,unknown>}|undefined {
-    if (!c.controls || !h || !['burglar','self_test','stop'].includes(a)) return;
-    const field = a==='self_test' ? 'self_test' : 'alarm';
-    const target = d.entities[field];
-    if (!target || !matchesField(h,target,field) || c.devices.filter(device=>device.entities[field]===target).length!==1) return;
-    if (!matchesField(h,d.entities.smoke || '', 'smoke') || !matchesField(h,d.entities.siren_state || '', 'siren_state')) return;
-    const registry = h.entities;
-    const device = registry?.[d.entities.smoke || '']?.device_id;
-    if (!device || (d.registry_id && d.registry_id!==device) || registry?.[target]?.device_id!==device ||
-        registry?.[d.entities.siren_state || '']?.device_id!==device) return;
-    if (d.entities.last_seen && registry?.[d.entities.last_seen]?.device_id!==device) return;
-    if (get(h,d,'smoke')?.state!=='off' || reachability(h,d,c)!=='online') return;
-    const current = status(h,d,c);
-    if (a==='stop') {
-      if (current!=='burglar' || !matchesField(h,d.entities.last_seen || '', 'last_seen')) return;
-      const seen = get(h,d,'last_seen');
-      const siren = get(h,d,'siren_state');
-      const now = Date.now(), maxAge = Math.min(c.max_age_minutes*60000,120000);
-      if (maxAge===0 || ![known(seen) ? seen.state : '',siren?.last_updated || ''].every(report=>{
-        const age = now-Date.parse(report);
-        return age>=0 && age<=maxAge;
-      })) return;
-    } else if (current!=='ok' && current!=='battery') return;
-    const state = h.states[target];
-    if (!known(state)) return;
-    if (a==='self_test') {
-      if (state.state==='off') return {domain:'switch',service:'turn_on',data:{entity_id:target}};
-      return;
+  export const actions = ['pre_alarm','fire','burglar','self_test','stop'] as const;
+  export type Action = typeof actions[number];
+  export type ServiceCommand = { domain: string; service: string; data: Record<string, unknown> };
+  export const commandReasons = {
+    disabled: 'Manuelle Sirenensteuerung im Karteneditor freigeben.',
+    missing: 'Eine benötigte Entität fehlt oder ist falsch zugeordnet.',
+    unsupported: 'Das Gerät unterstützt diese Option nicht.',
+    offline: 'Melder nicht erreichbar.',
+    unknown: 'Gerätezustand unbekannt oder veraltet.',
+    smoke: 'Rauch erkannt. Der auslösende Melder lässt sich nur am Gerät stummschalten.',
+    duplicate: 'Doppelte Geräte- oder Befehlszuordnung im Editor prüfen.',
+    unverified: 'Gerätezuordnung im Home-Assistant-Register nicht eindeutig verifiziert.',
+    active: 'Eine andere Sirenenmeldung ist aktiv.',
+    busy: 'Ein Befehl wird bereits ausgeführt.',
+    none: 'Kein Melder ausgewählt.',
+    preview: 'Im visuellen Test sind echte Befehle gesperrt.',
+    already: 'Gewünschter Zustand bereits gemeldet.'
+  } as const;
+  export type CommandReason = keyof typeof commandReasons;
+  export type CommandDecision = { command: ServiceCommand } | { reason: CommandReason };
+
+  function stopCommand(h: Hass, d: Device, c: Config): CommandDecision {
+    const target = d.entities.alarm;
+    if (!target || !matchesField(h,target,'alarm')) return { reason:'missing' };
+    const targetOwner = (device: Device) => h.entities?.[device.entities.alarm || '']?.device_id;
+    const owner = targetOwner(d);
+    const smokeOwner = h.entities?.[d.entities.smoke || '']?.device_id;
+    if (owner && ((d.registry_id && owner !== d.registry_id) || (smokeOwner && owner !== smokeOwner))) {
+      return { reason:'missing' };
     }
-    if (!Array.isArray(state.attributes.options) || !state.attributes.options.includes(a)) return;
-    return {domain:'select',service:'select_option',data:{entity_id:target,option:a}};
+    if (!owner || (!d.registry_id && !smokeOwner)) return { reason:'unverified' };
+    if (alreadyAssigned(h,c.devices,d,deviceSource(d)) ||
+        c.devices.some(other => other.id !== d.id && targetOwner(other) === owner)) {
+      return { reason:'duplicate' };
+    }
+    const options = h.states[target]?.attributes.options;
+    if (!Array.isArray(options) || !options.includes('stop')) return { reason:'unsupported' };
+    return { command:{domain:'select',service:'select_option',data:{entity_id:target,option:'stop'}} };
+  }
+
+  export function assessCommand(h: Hass | undefined, d: Device, c: Config, action: Action, now = Date.now()): CommandDecision {
+    if (!c.controls) return { reason: 'disabled' };
+    if (!actions.includes(action)) return { reason: 'unsupported' };
+    if (!h) return { reason: 'unknown' };
+    if (action === 'stop') return stopCommand(h,d,c);
+    const smoke = get(h,d,'smoke');
+    const siren = get(h,d,'siren_state');
+    if (smoke?.state === 'on') return { reason: 'smoke' };
+
+    const field = action === 'self_test' ? 'self_test' : 'alarm';
+    const required: Field[] = ['smoke','siren_state',field];
+    if (d.entities.last_seen) required.push('last_seen');
+    if (required.some(key => !d.entities[key] || !matchesField(h,d.entities[key]!,key))) {
+      return { reason: 'missing' };
+    }
+    const target = d.entities[field]!;
+    if (alreadyAssigned(h,c.devices,d,deviceSource(d)) ||
+        c.devices.some(other => other.id !== d.id && other.entities[field] === target)) {
+      return { reason: 'duplicate' };
+    }
+
+    const deviceId = h.entities?.[d.entities.smoke!]?.device_id;
+    const foreign = required.some(key => {
+      const owner = h.entities?.[d.entities[key]!]?.device_id;
+      return Boolean(deviceId && owner && owner !== deviceId);
+    });
+    if (foreign || (deviceId && d.registry_id && d.registry_id !== deviceId)) return { reason: 'missing' };
+    if (!deviceId || required.some(key => !h.entities?.[d.entities[key]!]?.device_id)) {
+      return { reason: 'unverified' };
+    }
+
+    const availability = availabilityAssignment(h,d);
+    if (availability !== 'ok') return { reason: availability };
+    const state = h.states[target];
+    if (reachability(h,d,{...c,max_age_minutes:0},now) === 'offline' || state?.state === 'unavailable') {
+      return { reason: 'offline' };
+    }
+    if (reachability(h,d,c,now) !== 'online' || smoke?.state !== 'off' || !known(siren) || !known(state)) {
+      return { reason: 'unknown' };
+    }
+    if (action !== 'self_test' && (!Array.isArray(state.attributes.options) || !state.attributes.options.includes(action))) {
+      return { reason: 'unsupported' };
+    }
+
+    if (action === siren.state || (action === 'self_test' && state.state === 'on')) return { reason: 'already' };
+    if (['fire','pre_alarm','burglar','self_test'].includes(siren.state)) return { reason: 'active' };
+    if (siren.state !== 'clear' || (action === 'self_test' && state.state !== 'off') ||
+        (d.entities.battery && batteryLevel(get(h,d,'battery')) === undefined)) return { reason: 'unknown' };
+
+    return action === 'self_test'
+      ? { command: {domain:'switch',service:'turn_on',data:{entity_id:target}} }
+      : { command: {domain:'select',service:'select_option',data:{entity_id:target,option:action}} };
+  }
+
+  export function command(h: Hass | undefined, d: Device, c: Config, action: Action) {
+    const result = assessCommand(h,d,c,action);
+    return 'command' in result ? result.command : undefined;
+  }
+
+  const alarmModes = [
+    { key:'arm_away', label:'Abwesend', feature:2 },
+    { key:'arm_home', label:'Anwesend', feature:1 },
+    { key:'arm_night', label:'Nachtmodus', feature:4 }
+  ] as const;
+
+  export function supportedArmingOptions(state?: State) {
+    const mask = state?.attributes.supported_features;
+    if (typeof mask !== 'number') return [];
+    return alarmModes.filter(mode => Boolean(mask & mode.feature));
   }
 }
