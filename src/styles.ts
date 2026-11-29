@@ -50,8 +50,18 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .marker { width:clamp(24px,2.65cqw,55px); aspect-ratio:1; display:grid; place-items:center; color:var(--status) }
 .ceiling { width:90%; height:90%; object-fit:contain; filter:drop-shadow(0 0 2px white) drop-shadow(0 0 4px var(--status)) drop-shadow(0 0 6px var(--status)) }
 .marker:is([data-status=unknown],[data-status=offline]) .ceiling { filter:grayscale(1); opacity:.8 }
-.animated .marker:is([data-status=pre],[data-status=fire],[data-status=burglar],[data-status=test]) .ceiling { animation:signal 1.65s ease-in-out infinite alternate }
-.animated .marker[data-status=fire] .ceiling { animation-duration:.85s }
+.animated .active-signal {
+  --pulse-speed:1.65s;
+}
+.animated .active-signal:is([data-status=pre],[data-status=test]) { --pulse-speed:2.4s }
+.animated .active-signal:is([data-status=smoke],[data-status=fire]) { --pulse-speed:.85s }
+.animated .marker.active-signal .ceiling,.animated .state.active-signal .state-icon,
+.animated .summary.active-signal .overall>.icon,.animated .room-label.active-signal,
+.animated .alarm-status.active-signal { animation:signal var(--pulse-speed) ease-in-out infinite alternate }
+.animated :is(.tile,.detail):is([data-status=pre],[data-status=smoke],[data-status=fire],[data-status=burglar],[data-status=test]) {
+  animation:status-border var(--pulse-speed) ease-in-out infinite alternate;
+}
+@keyframes status-border { to { border-color:var(--status); } }
 @keyframes signal { to { filter:drop-shadow(0 0 4px white) drop-shadow(0 0 9px var(--status)) drop-shadow(0 0 12px var(--status)) } }
 .room-label,.marker-label {
   font-size:clamp(10px,.95cqw,15px); line-height:1.2; font-weight:600; border:1px solid var(--status,#adb9bf);
@@ -70,7 +80,7 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .product { align-self:stretch; display:grid; place-items:center; background:radial-gradient(ellipse,#71838b38 0,transparent 70%); min-width:0 }
 .device-photo { width:100%; max-height:14em; object-fit:contain; filter:drop-shadow(0 .35em .55em #0009) }
 .icon-button { width:2.3em; height:2.3em; display:grid; place-items:center; color:#c2d6df; border-radius:.4em }
-.details-open { position:absolute; right:.3em; top:.18em; z-index:1 }
+.details-open { align-self:flex-start; color:var(--cyan) }
 .detail-state,.tile-status { display:flex; gap:.5em; align-items:center; justify-content:space-between; flex-wrap:wrap }
 .detail-state { margin:.58em 0 .15em }
 .state { display:inline-flex; align-items:center; gap:.43em; color:var(--status); line-height:1.16 }
@@ -118,8 +128,21 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .alarm-report { padding-left:1em; border-left:1px solid #45616b }
 .alarm-status { color:var(--status); font-size:.92em }
 .alarm-actions,.single-actions { display:flex; align-items:center; gap:.48em; flex-wrap:wrap }
-.alarm-actions { margin-left:auto }
-.message { width:100%; font-size:.84em; color:#d6e2e5 }
+.alarm-tools { display:flex; align-items:center; gap:.5em; flex-wrap:wrap; margin-left:auto }
+.alarm-actions { flex:1 0 100% }
+.alarm-actions,.single-actions { align-items:start }
+.action-choice { display:grid; gap:.25em; flex:1 1 10em; max-width:19em }
+.action-choice .control { width:100% }
+.action-reason { display:block; line-height:1.15; overflow-wrap:anywhere }
+.controls-locked .action-reason,.action-reason:empty,.request-note:empty,.duplicate-note:empty { display:none }
+.action-reason,.request-note { color:var(--muted) }
+.request-note { display:block; margin:.3em 0 }
+.duplicate-note { color:#f3d45d }
+.device-test { display:grid; gap:.4em; justify-items:start }
+.alarm-panel { display:flex; align-items:center; flex-wrap:wrap; gap:.6em 1em; padding:.7em .9em }
+.preview-warning { display:block; padding:.5em .8em; border:1px solid #f3d45d; border-radius:.4em; color:#f3d45d; background:#302611 }
+
+.message { white-space:pre-line; width:100%; font-size:.84em; color:#d6e2e5 }
 .message:empty { display:none }
 .popup { margin:auto; max-width:min(36em,calc(100vw - 1.5em)); max-height:82dvh; overflow:auto; padding:1em; color:#e8f4f8; background:#0d202a; border:1px solid #4c6a78; border-radius:.8em }
 .popup::backdrop { background:#020a11ba }
@@ -140,7 +163,7 @@ button:not(:disabled):hover { filter:brightness(1.15) }
  .marker,.room-label { left:var(--mx); top:var(--my) }
  .marker { width:clamp(24px,5cqw,42px) }
  .marker-label { max-width:24cqw }
- .alarm-actions { margin-left:0 }
+ .alarm-tools { margin-left:0 }
  .control,.icon-button { min-height:44px }
  .icon-button { min-width:44px }
  .compact .tile .row:not(.low) { display:none }

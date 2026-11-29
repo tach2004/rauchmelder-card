@@ -23,4 +23,6 @@ Lade `rauchmelder-card.js` aus dem gewünschten Release. Bei einem Release ohne 
 3. Benenne Geräte und Räume. Platziere sie für Desktop und Handy auf dem Hausbild oder gib ihre Position in Prozent ein. Speichere deine Änderungen im Dashboard.
 4. Stelle die Altersschwelle passend zum Meldeintervall deiner Geräte ein. Bei Bedarf lässt sich die Sirenenbedienung gezielt freigeben. Die Karte ergänzt die lokale Rauchwarnfunktion.
 
+Unter **Visueller Statustest** kannst du pro Melder Farben und Animationen in einer separaten Vorschau prüfen. Den echten Geräteselbsttest findest du unter **Details & Einstellungen**.
+
 Eine Panel-Ansicht gibt der Hausgrafik viel Platz. In einer Sections-Ansicht lässt sich die Karte mit weiteren Dashboard-Elementen kombinieren. [Panel-Beispiel](examples/panel.yaml) · [Sections-Beispiel](examples/sections.yaml)

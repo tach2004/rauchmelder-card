@@ -118,7 +118,7 @@ async function testStates(page) {
   const cases=[
     ['siren_state','pre_alarm','pre'],['siren_state','burglar','burglar'],['siren_state','self_test','test'],
     ['battery','12','battery'],['smoke','unavailable','offline'],['smoke','unknown','unknown'],
-    ['smoke',null,'unknown'],['last_seen','2000-01-01T00:00:00Z','offline'],['smoke','on','fire']
+    ['smoke',null,'unknown'],['last_seen','2000-01-01T00:00:00Z','offline'],['siren_state','fire','fire'],['smoke','on','smoke']
   ];
   for(const [field,value,status] of cases){
     const actual=await page.evaluate((field,value)=>{
@@ -131,7 +131,7 @@ async function testStates(page) {
         summary:r.querySelector('.summary').dataset.status,online:r.querySelector('[data-summary=online]').textContent};
     },field,value);
     assert.equal(actual.marker,status);assert.equal(actual.tile,status);assert.equal(actual.summary,status);
-    if(['pre','burglar','test','battery','fire'].includes(status))assert.match(actual.online,/1\s*\/\s*1/);
+    if(['pre','burglar','test','battery','fire','smoke'].includes(status))assert.match(actual.online,/1\s*\/\s*1/);
   }
   const combined=await page.evaluate(()=>{
     const {card,config,hass}=window.demo.current;
@@ -143,7 +143,7 @@ async function testStates(page) {
     return {state:root.querySelector('.summary').dataset.status, online:root.querySelector('[data-summary=online]').textContent,
       battery:root.querySelector('[data-summary=batteries]').textContent};
   });
-  assert.equal(combined.state,'fire');
+  assert.equal(combined.state,'smoke');
   assert.match(combined.online,/0\s*\/\s*1/);
   assert.equal(combined.battery,'1','concurrent alarms, offline and low battery remain visible');
   await page.media([{name:'prefers-reduced-motion',value:'reduce'}]);
@@ -204,12 +204,12 @@ async function testActions(page){
     };
     card.shadowRoot.querySelector('.alarm [data-action=self_test]').click();
   });
-  assert.equal(await page.evaluate(()=>window.demo.current.hass.calls.length),0,'state rechecked after confirmation');
+  assert.equal(await page.evaluate(()=>window.demo.current.hass.calls.length),1,'newly blocked melder skipped while remaining eligible melder receives command');
   await mount(page,1,{controls:true});
   const single=await page.evaluate(async()=>{
     const {card,hass,config}=window.demo.current;
     window.confirm=()=>true;
-    card.shadowRoot.querySelector('.details-open').click();
+    card.shadowRoot.querySelector('.single-open').click();
     card.shadowRoot.querySelector('.single-actions [data-action=self_test]').click();
     await Promise.resolve();
     return {calls:hass.calls,expected:config.devices[0].entities.self_test,state:card.shadowRoot.querySelector('.summary').dataset.status};
@@ -230,9 +230,228 @@ async function testActions(page){
 
 }
 
+async function testManualOptions(page) {
+  for (const option of ['pre_alarm','fire','burglar','stop','self_test']) {
+    await mount(page,1,{controls:true});
+    const outcome=await page.evaluate(async option=>{
+      const {card,hass,config}=window.demo.current;
+      const root=card.shadowRoot;
+      const entities=config.devices[0].entities;
+      if (option==='stop') {
+        hass.states[entities.siren_state].state='burglar';
+        card.hass=hass;
+      }
+      let prompt='';
+      window.confirm=message=>{prompt=message;return true;};
+      root.querySelector('.single-open').click();
+      root.querySelector('.single-actions [data-action='+option+']').click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const immediate=root.querySelector('.summary').dataset.status;
+      const receipt=root.querySelector('.detail .request-note').textContent;
+      const command=hass.calls[0];
+      return {prompt,count:hass.calls.length,command,immediate,receipt};
+    },option);
+    assert.equal(outcome.count,1);
+    assert.match(outcome.prompt,/Ansteuern:/);
+    assert.equal(outcome.command.data.option,option==='self_test' ? undefined : option);
+    assert.equal(outcome.command.service,option==='self_test' ? 'turn_on' : 'select_option');
+    assert.match(outcome.receipt,/unbestätigt/);
+    assert.equal(outcome.immediate,option==='stop' ? 'burglar' : 'ok','command receipt does not mutate reported state');
+    if (option==='fire') assert.match(outcome.prompt,/Manueller Test/);
+  }
+  await mount(page,4,{controls:true});
+  const group=await page.evaluate(async()=>{
+    const {card,hass,config}=window.demo.current;
+    const devices=config.devices;
+    hass.states[devices[1].entities.siren_state].state='burglar';
+    hass.states[devices[2].entities.smoke].state='unavailable';
+    card.hass=hass;
+    let prompt='';
+    window.confirm=message=>{prompt=message;return true;};
+    let inflight=false;
+    hass.callService=async(domain,service,data)=>{
+      hass.calls.push({domain,service,data});
+      inflight=card.shadowRoot.querySelector('.alarm [data-action=burglar]')
+        .nextElementSibling.textContent.includes('bereits ausgeführt');
+      if (hass.calls.length===1) throw Error('Synthetic failure');
+    };
+    card.shadowRoot.querySelector('.alarm [data-action=burglar]').click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    return {prompt,inflight,calls:hass.calls,message:card.shadowRoot.querySelector('.alarm .message').textContent};
+  });
+  assert.equal(group.calls.length,2);
+  assert.match(group.prompt,/Überspringen/);
+  assert.match(group.prompt,/bereits gemeldet/);
+  assert.match(group.prompt,/nicht erreichbar/);
+  assert.ok(group.inflight);
+  assert.match(group.message,/Übermittelt \(1\)/);
+  assert.match(group.message,/Fehlgeschlagen \(1\)/);
+  assert.match(group.message,/Übersprungen \(2\)/);
+}
+
+async function testRegistryDuplicatesAndPanel(page) {
+  await mount(page,2,{controls:true});
+  const result=await page.evaluate(async()=>{
+    const {card,hass,config}=window.demo.current;
+    const root=card.shadowRoot;
+    const d=config.devices[0];
+    const original=d.entities.self_test;
+    const renamed='switch.demo_renamed_test';
+    const entity=d.entities.self_test=renamed;
+    hass.states[entity]=hass.states[original];
+    hass.entities[entity]={device_id:d.registry_id};
+    const full=Object.entries(hass.entities).map(([entity_id,entry])=>({entity_id,...entry}));
+    full.find(entry=>entry.entity_id===entity).original_name='self_test';
+    hass.callWS=async ({type})=>{
+      if (type!=='config/entity_registry/list') throw Error('Unexpected request');
+      return full;
+    };
+    card.setConfig(config);
+    card.hass=hass;
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const single=root.querySelector('.single-actions [data-action=self_test]');
+    const registered=!single.disabled;
+    hass.entities={...hass.entities,[entity]:{device_id:'demo-foreign'}};
+    card.hass=hass;
+    const foreign=root.querySelector('.single-actions [data-action=self_test]').disabled;
+    const duplicate={...d,id:'demo-duplicate',name:'Demo Kopie',entities:{...d.entities}};
+    config.devices.push(duplicate);
+    const panel='alarm_control_panel.demo_alarm';
+    config.alarm_panel=panel;
+    config.panel_controls=true;
+    hass.states[panel]={state:'pending',attributes:{supported_features:5}};
+    card.setConfig(config);
+    const count=root.querySelector('[data-summary=online]').textContent;
+    const panelLabel=root.querySelector('.alarm-panel').textContent;
+    let native='';
+    card.addEventListener('hass-more-info',event=>{native=event.detail.entityId;},{once:true});
+    root.querySelector('.alarm-panel button').click();
+    const duplicateNotice=root.querySelector('.all > .duplicate-note').textContent;
+    const blocked=root.querySelector('.single-actions [data-action=burglar]').nextElementSibling.textContent;
+    card.setConfig({...config,show_alarm_panel:false});
+    return {registered,foreign,count,panelLabel,native,panel,duplicateNotice,blocked,
+      hidden:!root.querySelector('.alarm-panel'),calls:hass.calls.length};
+  });
+  assert.ok(result.registered && result.foreign);
+  assert.match(result.count,/2 \/ 2/);
+  assert.match(result.duplicateNotice,/doppelte Zuordnung/);
+  assert.match(result.blocked,/Doppelte/);
+  assert.match(result.panelLabel,/Auslöseverzögerung/);
+  assert.match(result.panelLabel,/Anwesenheit, Nachtmodus/);
+  assert.doesNotMatch(result.panelLabel,/Abwesenheit/);
+  assert.equal(result.native,result.panel);
+  assert.ok(result.hidden);
+  assert.equal(result.calls,0,'panel opens HA dialog instead of calling alarm services');
+}
+
+async function testEditorDuplicateChoice(page) {
+  await mount(page,2);
+  const result=await page.evaluate(()=>{
+    const {hass,config}=window.demo.current;
+    const editor=document.createElement('rauchmelder-card-editor');
+    editor.setConfig(config);
+    editor.hass=hass;
+    window.demo.host.append(editor);
+    let changes=0;
+    editor.addEventListener('config-changed',()=>changes++);
+    const root=editor.shadowRoot;
+    const input=root.querySelector('[data-picker=device]');
+    input.focus();
+    input.value=config.devices[1].registry_id;
+    input.dispatchEvent(new Event('input'));
+    const option=root.querySelector('[data-value="'+config.devices[1].registry_id+'"]');
+    const disabled=option.getAttribute('aria-disabled');
+    const label=option.textContent;
+    option.click();
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
+    editor.setConfig({...config, devices:[...config.devices,{...config.devices[0],id:'demo-duplicate'}]});
+    const warning=root.querySelector('[data-device-id=demo-duplicate]').textContent.includes('Doppelte Zuordnung');
+    editor.remove();
+    return {changes,disabled,label,warning};
+  });
+  assert.equal(result.changes,0);
+  assert.equal(result.disabled,'true');
+  assert.match(result.label,/bereits zugeordnet/);
+  assert.ok(result.warning);
+}
+
+async function testVisualPreview(page) {
+  await page.viewport(390,844);
+  await mount(page,2,{controls:true});
+  const setup=await page.evaluate(()=>{
+    const {card,hass,config}=window.demo.current;
+    const editor=document.createElement('rauchmelder-card-editor');
+    editor.setConfig(config);
+    editor.hass=hass;
+    window.demo.host.append(editor);
+    let changes=0;
+    let native=0;
+    editor.addEventListener('config-changed',()=>changes++);
+    editor.addEventListener('hass-more-info',()=>native++);
+    const root=editor.shadowRoot;
+    root.querySelector('[data-section=visual-test]').open=true;
+    root.querySelector('[data-action=start-preview]').click();
+    hass.states[config.devices[0].entities.smoke].state='on';
+    card.hass=hass;
+    window.statusPreview={root,card,config,hass,get changes(){return changes;},get native(){return native;}};
+    return root.querySelector('.preview-warning').textContent;
+  });
+  assert.equal(setup,'VISUELLER TEST – KEIN ECHTER ALARM');
+  for (const [status,color,pulse] of [['ok','#5bf58b',false],['pre','#ffad42',true],
+    ['smoke','#ff505b',true],['burglar','#bf86ff',true],['test','#55c6ff',true],
+    ['battery','#f3d45d',false],['offline','#a2a9b0',false],['unknown','#a2a9b0',false]]) {
+    const state=await page.evaluate(status=>{
+      const {root,card}=window.statusPreview;
+      const all=root.querySelector('[data-input=preview-all]');
+      all.value=status;
+      all.dispatchEvent(new Event('change'));
+      const preview=root.querySelector('rauchmelder-card');
+      const shadow=preview.shadowRoot;
+      const marker=shadow.querySelector('.marker');
+      return {
+        states:['.summary','.marker','.room-label','.tile','.detail','.state','.alarm-status']
+          .map(selector=>shadow.querySelector(selector).dataset.status),
+        color:marker.style.getPropertyValue('--status'),
+        pulse:getComputedStyle(marker.querySelector('.ceiling')).animationName!=='none',
+        real:card.shadowRoot.querySelector('.summary').dataset.status
+      };
+    },status);
+    assert.ok(state.states.every(value=>value===status),status+' propagates through the preview');
+    assert.equal(state.color,color);
+    assert.equal(state.pulse,pulse);
+    assert.equal(state.real,'smoke','real alarm stays visible and independent');
+  }
+  const combined=await page.evaluate(()=>{
+    const t=window.statusPreview;
+    const field=t.root.querySelector('[data-input=preview-'+t.config.devices[1].id+']');
+    field.value='burglar';
+    field.dispatchEvent(new Event('change'));
+    const preview=t.root.querySelector('rauchmelder-card');
+    const shadow=preview.shadowRoot;
+    const states=[...shadow.querySelectorAll('.marker')].map(node=>node.dataset.status);
+    shadow.querySelector('.details-open').click();
+    const action=shadow.querySelector('[data-action=self_test]');
+    action.click();
+    const disabled=action.disabled;
+    shadow.querySelector('dialog[open]').close();
+    t.root.querySelector('[data-action=reset-preview]').click();
+    const reset=t.root.querySelector('rauchmelder-card').shadowRoot.querySelector('.summary').dataset.status;
+    t.root.querySelector('[data-action=stop-preview]').click();
+    return {states,disabled,reset,ended:!t.root.querySelector('rauchmelder-card'),changes:t.changes,native:t.native,calls:t.hass.calls.length};
+  });
+  assert.deepEqual(combined.states,['unknown','burglar']);
+  assert.ok(combined.ended && combined.disabled);
+  assert.equal(combined.reset,'ok');
+  assert.equal(combined.changes+combined.native+combined.calls,0);
+}
+
 export async function testCard(page) {
   await testLayout(page);
   await testSelection(page);
   await testStates(page);
   await testActions(page);
+  await testManualOptions(page);
+  await testRegistryDuplicatesAndPanel(page);
+  await testEditorDuplicateChoice(page);
+  await testVisualPreview(page);
 }

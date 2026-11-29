@@ -72,6 +72,7 @@ namespace Rauchmelder {
     if (node.dataset.status !== status) {
       node.style.setProperty('--status', info[status].color);
       node.dataset.status = status;
+      node.classList.toggle('active-signal', ['smoke','fire','pre','burglar','test'].includes(status));
     }
     return node;
   }

@@ -25,6 +25,9 @@ namespace Rauchmelder {
     .choices[hidden] { display:none }
     [role=option],.empty { padding:8px; overflow-wrap:anywhere; }
     [role=option] { cursor:pointer }
+    [role=option][aria-disabled=true] { cursor:not-allowed; color:var(--secondary-text-color,#526670) }
+    .visual-test { min-width:0 }
+    .preview-warning { position:sticky; top:0; z-index:2; padding:8px; border-radius:5px; color:#ffe680; background:#332913; }
     [role=option][aria-selected=true],[role=option]:hover { background:var(--secondary-background-color,#e3eaf0) }
     .position-preview { position:relative; width:100%; min-width:0; background:#122333; border-radius:8px; overflow:hidden; }
     .position-preview > img { display:block; width:100%; height:auto; }

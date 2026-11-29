@@ -1,18 +1,15 @@
 namespace Rauchmelder {
-  type Choice = {key: string; name: string; search?: string};
+  type Choice = {key: string; name: string; search?: string; disabled?: boolean};
   type Scope = {deviceId?: string; smoke?: string};
-  type Registry = NonNullable<Hass['entities']>;
   const profileFields = Object.keys(fields) as Field[];
 
   export class Editor extends HTMLElement {
     private c = normalize({});
     private raw: Partial<Config> = {};
     private ha?: Hass;
-    private registry?: Registry;
-    private registryRequested = false;
-    private merged?: Registry;
-    private display?: Registry;
-    private revision = 0;
+    private registry = new EntityRegistryView();
+    private previewStates = new Map<string, Status>();
+    private previewActive = false;
     private mobile = false;
     private advanced = new Set<string>();
     private open = new Map<string, boolean>([['devices', true]]);
@@ -31,7 +28,6 @@ namespace Rauchmelder {
     set hass(value: Hass) {
       const previous = this.ha;
       this.ha = value;
-      if (previous?.connection !== value.connection) this.resetRegistry();
       if (this.isConnected) this.loadRegistry();
       if (!previous || previous.devices !== value.devices || previous.entities !== value.entities) {
         if (!(this.root.activeElement instanceof HTMLInputElement)) this.draw();
@@ -39,41 +35,17 @@ namespace Rauchmelder {
     }
 
     connectedCallback() { this.loadRegistry(); this.draw(); }
-    disconnectedCallback() { this.resetRegistry(); }
-
-    private resetRegistry() {
-      this.revision++;
-      this.registry = undefined;
-      this.merged = undefined;
-      this.registryRequested = false;
+    disconnectedCallback() {
+      this.registry.reset();
+      this.previewActive = false;
+      this.previewStates.clear();
     }
 
-    private async loadRegistry() {
-      if (this.registryRequested || !this.ha?.callWS) return;
-      this.registryRequested = true;
-      const revision = this.revision;
-      try {
-        const entries = await this.ha.callWS<Array<Registry[string] & {entity_id: string}>>({type: 'config/entity_registry/list'});
-        if (revision !== this.revision || !Array.isArray(entries)) return;
-        this.registry = Object.fromEntries(entries.filter(entry => entityId(entry.entity_id)).map(entry => [entry.entity_id, entry]));
-        if (!this.root.activeElement) this.draw();
-      } catch { /* Home Assistant can restrict registry access. Display entries remain usable. */ }
+    private loadRegistry() {
+      if (this.ha) this.registry.update(this.ha, () => { if (!this.root.activeElement) this.draw(); });
     }
 
-    private get source(): Hass | undefined {
-      if (!this.ha || !this.registry) return this.ha;
-      if (!this.merged || this.display !== this.ha.entities) {
-        this.display = this.ha.entities;
-        this.merged = {...this.registry, ...this.mergedDisplayEntries()};
-      }
-      return {...this.ha, entities:this.merged};
-    }
-
-    private mergedDisplayEntries(): Registry {
-      const display = this.ha?.entities || {};
-      return Object.fromEntries(Object.entries(display).map(([id, entry]) =>
-        [id, {...this.registry?.[id], ...entry}]));
-    }
+    private get source() { return this.registry.source(this.ha); }
 
     private save() {
       this.c = normalize(this.c);
@@ -153,7 +125,10 @@ namespace Rauchmelder {
         list.hidden = true; list.replaceChildren(); input.value = selectedText; active = -1;
         input.removeAttribute('aria-activedescendant'); input.setAttribute('aria-expanded', 'false');
       };
-      const choose = (value:string) => { close(); apply(value); };
+      const choose = (value:string) => {
+        if (matches.some(choice => choice.key === value && choice.disabled)) return;
+        close(); apply(value);
+      };
       const search = (query: string) => {
         const terms = query.toLocaleLowerCase('de').trim().split(/\s+/);
         matches = choices().filter(choice => {
@@ -166,6 +141,7 @@ namespace Rauchmelder {
           const option = el('div', '', choice.name === choice.key ? choice.key : choice.name + ' · ' + choice.key);
           option.id = id + '-o-' + index; option.dataset.value = choice.key;
           option.setAttribute('role','option'); option.setAttribute('aria-selected','false');
+          if (choice.disabled) option.setAttribute('aria-disabled','true');
           option.addEventListener('mousedown', event => event.preventDefault());
           option.addEventListener('click', () => choose(choice.key));
           list.append(option);
@@ -214,7 +190,7 @@ namespace Rauchmelder {
 
     private scope(device: Device): Scope {
       const smoke = device.entities.smoke;
-      return {smoke, deviceId:device.registry_id || this.ha?.entities?.[smoke || '']?.device_id || undefined};
+      return {smoke, deviceId:device.registry_id || this.source?.entities?.[smoke || '']?.device_id || undefined};
     }
 
     private mergeDetected(device: Device, result: Device['entities']) {
@@ -224,7 +200,7 @@ namespace Rauchmelder {
     private selectDevice(device: Device, key: string) {
       const h = this.source;
       const chosen = deviceChoices(h).find(choice => choice.key === key);
-      if (!chosen) return;
+      if (!chosen || alreadyAssigned(h,this.c.devices,device,chosen)) return;
       const prior = this.scope(device);
       const same = (chosen.deviceId && prior.deviceId === chosen.deviceId) ||
         (chosen.smoke && chosen.smoke === prior.smoke);
@@ -255,12 +231,18 @@ namespace Rauchmelder {
       const reportedName = scope.deviceId && h?.devices?.[scope.deviceId];
       const currentName = reportedName && (reportedName.name_by_user || reportedName.name);
       const devicePicker = this.picker('Gerät suchen', 'device', currentKey, currentName || currentKey,
-        () => deviceChoices(this.source).map(choice => ({...choice, search:choice.smoke})),
+        () => deviceChoices(this.source).map(choice => {
+          const assigned = alreadyAssigned(this.source,this.c.devices,device,choice);
+          return {...choice, name:choice.name + (assigned ? ' (bereits zugeordnet)' : ''), search:choice.smoke, disabled:assigned};
+        }),
         value => this.selectDevice(device,value), false);
       const name = this.field('Anzeigename', 'name', device.name, v => {
         device.name = v.trim() || 'Rauchmelder'; this.save();
       });
       node.append(el('legend','',device.name),devicePicker,name);
+      if (alreadyAssigned(h,this.c.devices,device,scope)) {
+        node.append(el('p','hint','Doppelte Zuordnung. Wähle für diesen Eintrag einen anderen Melder oder entferne den Eintrag.'));
+      }
       const assigned = Object.keys(device.entities).length;
       const detected = discover(h,scope);
       const actions = el('div','tools');
@@ -300,11 +282,16 @@ namespace Rauchmelder {
         const label = field === 'smoke' ? 'Rauchentität (Pflichtfeld)' : fields[field];
         const picker = this.picker(label,field,id,id,() => {
           const candidates = fieldCandidates(this.source,field,this.scope(device),this.advanced.has(device.id));
-          return candidates.map(item => this.entityChoice(item));
+          return candidates.map(item => {
+            const choice = this.entityChoice(item);
+            const assigned = field === 'smoke' && alreadyAssigned(this.source,this.c.devices,device,{smoke:item});
+            return assigned ? {...choice, name:choice.name + ' (bereits zugeordnet)', disabled:true} : choice;
+          });
         }, value => {
+          if (field === 'smoke' && value && alreadyAssigned(this.source,this.c.devices,device,{smoke:value})) return;
           if (value) device.entities[field] = value; else delete device.entities[field];
           if (field === 'smoke' && value && !device.registry_id) {
-            const regId = this.ha?.entities?.[value]?.device_id;
+            const regId = this.source?.entities?.[value]?.device_id;
             if (regId) device.registry_id = regId;
             this.mergeDetected(device, discover(this.source,this.scope(device)).entities);
           }
@@ -466,6 +453,52 @@ namespace Rauchmelder {
         }));
     }
 
+    private visualTest() {
+      const area = el('div','section-body visual-test');
+      if (!this.previewActive) {
+        area.append(el('p','hint','Die Vorschau zeigt simulierte Zustände in einer separaten Kopie der Karte.'),
+          this.action('start-preview','Visuellen Test starten', () => {
+            this.previewActive = true;
+            this.draw();
+            this.root.querySelector<HTMLElement>('[data-action=stop-preview]')?.focus();
+          }, !this.c.devices.length));
+        return area;
+      }
+
+      const banner = el('strong','preview-warning','VISUELLER TEST – KEIN ECHTER ALARM');
+      const options: Status[] = ['ok','pre','smoke','burglar','test','battery','offline','unknown'];
+      const group = this.select('Zustand auf alle anwenden','preview-all','',[
+        {key:'',name:'Zustand auswählen'}, ...options.map(state=>({key:state,name:previewLabel(state)}))
+      ], value => {
+        if (!options.includes(value as Status)) return;
+        for (const device of this.c.devices) this.previewStates.set(device.id,value as Status);
+        this.draw();
+      });
+      const selectors = el('div','grid');
+      for (const device of this.c.devices) {
+        selectors.append(this.select(device.name,'preview-' + device.id,this.previewStates.get(device.id) ?? 'ok',
+          options.map(state=>({key:state,name:previewLabel(state)})), value => {
+            this.previewStates.set(device.id,value as Status);
+            this.draw();
+          }));
+      }
+      const preview = document.createElement('rauchmelder-card') as Card;
+      preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id,this.previewStates.get(device.id) ?? 'ok'])));
+      preview.setConfig({...this.c,controls:false,panel_controls:false,show_alarm_panel:false,alarm_panel:undefined});
+      const tools = el('div','tools');
+      tools.append(
+        this.action('reset-preview','Testzustände zurücksetzen', () => { this.previewStates.clear(); this.draw(); }),
+        this.action('stop-preview','Visuellen Test beenden', () => {
+          this.previewStates.clear();
+          this.previewActive = false;
+          this.draw();
+          this.root.querySelector<HTMLElement>('[data-action=start-preview]')?.focus();
+        })
+      );
+      area.append(banner,group,selectors,tools,preview);
+      return area;
+    }
+
     private draw() {
       if (!this.isConnected) return;
       const active = this.root.activeElement as HTMLElement | null;
@@ -494,17 +527,20 @@ namespace Rauchmelder {
       const thresholds = this.section('warnings','Warnschwellen und Erreichbarkeit',
         this.numeric('battery_warning','Batteriewarnung bis (%)',0,100),
         this.numeric('max_age_minutes','Maximalalter der letzten Meldung in Minuten (0 = aus)',0,10080));
+      const visual = this.section('visual-test','Visueller Statustest',this.visualTest());
       const panel = this.c.alarm_panel || '';
       const alarm = this.section('alarm','Alarm und Sirene',
         this.check('Manuelle Sirenenbefehle erlauben','controls',this.c.controls,v=>{this.c.controls=v;this.save();}),
         this.picker('Alarmzentrale (optional)','alarm_panel',panel,panel,()=>
           Object.keys(this.ha?.states || {}).filter(id=>entityId(id,'alarm_control_panel')).map(id=>this.entityChoice(id)),
           v=>{this.c.alarm_panel=v || undefined;this.save();}),
+        this.check('Alarmanlagenbereich anzeigen','show_alarm_panel',this.c.show_alarm_panel,
+          v=>{this.c.show_alarm_panel=v;this.save();}),
         this.check('Bedienung der Alarmzentrale über Home Assistant erlauben','panel_controls',this.c.panel_controls,
           v=>{this.c.panel_controls=v;this.save();}),
         ...this.c.devices.map(device=>this.check(device.name + ' in Sammelbefehle einbeziehen','group-enabled',
           device.group_enabled !== false,v=>{device.group_enabled=v;this.save();})));
-      form.append(devices,general,desktop,mobile,this.positions(),thresholds,alarm);
+      form.append(devices,general,desktop,mobile,this.positions(),thresholds,alarm,visual);
       this.root.replaceChildren(style,form);
       const next = this.root.querySelectorAll<HTMLElement>(focusControls)[focusIndex];
       if (active && next && next.tagName === active.tagName &&
