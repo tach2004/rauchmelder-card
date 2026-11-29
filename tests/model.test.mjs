@@ -51,3 +51,131 @@ test('invalid battery readings are not counted as battery warnings', () => {
     assert.equal(M.summary(h, c).batteries, 0);
   }
 });
+
+test('legacy configuration round-trips positions and mappings, new dimensions are bounded', () => {
+  const {d} = sample();
+  const legacy = {...d, x: 17, y: 28, mobile_x: 83, mobile_y: 74};
+  const config = M.normalize({
+    devices: [legacy, {id:'demo-b'}], desktop_width: 8000, mobile_font: 25, mobile_columns: 2,
+    rooms: [{id:'demo-room',name:'Raum',x:12,y:45,device_id:d.id}, {id:'demo-empty', name:'Leer'}]
+  });
+  assert.equal(config.desktop_width, 3200);
+  assert.equal(config.mobile_font, 80);
+  assert.equal(config.mobile_columns, 2);
+  assert.deepEqual(config.devices[0].entities, d.entities);
+  assert.deepEqual([config.devices[0].id,config.devices[0].x,config.devices[0].mobile_y], [d.id,17,74]);
+  assert.equal(config.rooms[0].mobile_x, 12);
+  assert.equal(config.rooms[0].device_id, d.id);
+  assert.equal(config.rooms[1].device_id, undefined);
+  assert.equal(config.devices[0].group_enabled, true);
+  assert.equal(config.panel_controls, false);
+  assert.deepEqual(M.normalize(config), config);
+});
+
+test('online count includes warning and test, active fire can also be offline and have a low battery', () => {
+  const {d,h,c,entities} = sample();
+  h.states[entities.battery]=state('2');
+  for (const siren of ['clear','self_test','pre_alarm','burglar']) {
+    h.states[entities.siren_state]=state(siren);
+    const result = M.summary(h,c);
+    assert.equal(result.online,1);
+    assert.equal(result.normal,0);
+    assert.equal(result.batteries,1);
+  }
+  h.states[entities.smoke]=state('on');
+  h.states[entities.last_seen]=state('2000-01-01T00:00:00Z');
+  assert.equal(M.status(h,d,c),'fire');
+  const result = M.summary(h,c);
+  assert.equal(result.worst,'fire');
+  assert.equal(result.alarms,1);
+  assert.equal(result.online,0);
+  assert.equal(result.batteries,1);
+});
+
+test('missing and stale HA reports cannot claim current normal status when no availability or last-seen is mapped', () => {
+  const {d,h,c,entities} = sample();
+  delete d.entities.last_seen;
+  h.states[entities.smoke] = {state:'off',attributes:{}};
+  assert.equal(M.status(h,d,c),'unknown');
+  h.states[entities.smoke] = state('off',{},'2000-01-01T00:00:00Z');
+  assert.equal(M.status(h,d,c),'offline');
+  h.states[entities.smoke].last_reported = new Date(Date.now()+600000).toISOString();
+  assert.equal(M.status(h,d,c),'unknown');
+  h.states[entities.smoke].last_reported = new Date().toISOString();
+  assert.equal(M.status(h,d,c),'ok');
+  h.connected=false;
+  assert.equal(M.status(h,d,c),'offline');
+  assert.equal(M.command(h,d,c,'self_test'),undefined);
+});
+
+function registryFixture() {
+  const h = {states:{},entities:{},devices:{'demo-owner':{name:'Beispielgerät',name_by_user:'Beispielraum'}}};
+  const ids={};
+  let index=0;
+  for(const field of Object.keys(M.fields)){
+    const id=M.domain(field)+'.demo_renamed_'+index++;
+    ids[field]=id;
+    h.states[id]=state(field==='smoke'?'off':'unknown',field==='smoke'?{device_class:'smoke'}:{});
+    h.entities[id]={device_id:'demo-owner',unique_id:'demo_identifier_'+field+'_zigbee2mqtt'};
+  }
+  h.states['sensor.demo_other_temperature']=state('20',{device_class:'temperature'});
+  h.entities['sensor.demo_other_temperature']={device_id:'demo-other'};
+  return {h,ids};
+}
+
+test('recognition covers all renamed sensor, selector and switch entities on the chosen device', () => {
+  const {h,ids}=registryFixture();
+  const [choice]=M.deviceChoices(h);
+  assert.equal(choice.deviceId,'demo-owner');
+  assert.equal(choice.name,'Beispielraum');
+  const result=M.discover(h,choice);
+  assert.deepEqual({...result.entities},ids);
+  assert.equal(result.ambiguous.length,0);
+  assert.ok(!M.fieldCandidates(h,'temperature',choice).includes('sensor.demo_other_temperature'));
+  assert.ok(M.fieldCandidates(h,'temperature',choice,true).includes('sensor.demo_other_temperature'));
+  assert.ok(!M.fieldCandidates(h,'temperature',choice,true).includes(ids.smoke));
+});
+
+test('recognition distinguishes incomplete and ambiguous profiles and rejects conflicting device classes', () => {
+  const {h,ids}=registryFixture();
+  delete h.states[ids.linkquality];
+  h.states['sensor.demo_second_temperature']=state('21',{device_class:'temperature'});
+  h.entities['sensor.demo_second_temperature']={device_id:'demo-owner'};
+  h.states[ids.battery].attributes.device_class='voltage';
+  const result=M.discover(h,{deviceId:'demo-owner'});
+  assert.equal(result.entities.linkquality,undefined);
+  assert.equal(result.entities.temperature,undefined);
+  assert.equal(result.entities.battery,undefined);
+  assert.ok(result.ambiguous.includes('temperature'));
+  assert.equal(result.entities.smoke,ids.smoke);
+});
+
+test('prefix fallback accepts only exact pairs and never takes registered entities from another device', () => {
+  const {h,d,entities}=sample();
+  h.entities={};
+  h.states['sensor.demo_extra_battery']=state('87');
+  const matched=M.discover(h,{smoke:d.entities.smoke});
+  assert.equal(matched.entities.battery,entities.battery);
+  assert.equal(M.discover(h,{smoke:d.entities.smoke,deviceId:'demo-owner'}).entities.battery,entities.battery);
+  h.entities[entities.battery]={device_id:'demo-other'};
+  assert.equal(M.discover(h,{smoke:d.entities.smoke}).entities.battery,undefined);
+  h.states['binary_sensor.demo_renamed']=state('off',{device_class:'smoke'});
+  h.states['sensor.demo_renamed_battery']=state('11');
+  assert.deepEqual({...M.discover(h,{smoke:'binary_sensor.demo_renamed'}).entities},{smoke:'binary_sensor.demo_renamed'});
+});
+
+test('commands require the intended registered detector and command role; unsupported actions are rejected', () => {
+  const {h,d,c,entities}=sample();
+  for(const action of ['fire','pre_alarm','silence','other']) assert.equal(M.command(h,d,c,action),undefined);
+  d.registry_id='demo-other';
+  assert.equal(M.command(h,d,c,'self_test'),undefined);
+  d.registry_id='demo-detector';
+  d.entities.self_test=entities.heartbeat;
+  h.states[entities.heartbeat]=state('off');
+  assert.equal(M.command(h,d,c,'self_test'),undefined);
+  d.entities.self_test=entities.self_test;
+  d.entities.smoke='binary_sensor.demo_contact';
+  h.states[d.entities.smoke]=state('off',{device_class:'door'});
+  h.entities[d.entities.smoke]={device_id:'demo-detector'};
+  assert.equal(M.command(h,d,c,'burglar'),undefined);
+});

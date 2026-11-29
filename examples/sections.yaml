@@ -1,0 +1,14 @@
+views:
+  - title: Rauchmelder
+    path: rauchmelder
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        column_span: 3
+        cards:
+          - type: custom:rauchmelder-card
+            grid_options:
+              columns: full
+            controls: false
+            devices: []

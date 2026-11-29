@@ -14,3 +14,8 @@ private/
 *.map
 playwright-report/
 test-results/
+!src/assets/house-cutaway.webp
+!src/assets/smoke-detector.webp
+!src/assets/smoke-detector-ceiling.webp
+!docs/dashboard.png
+dist/.build-*/
