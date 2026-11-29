@@ -15,10 +15,7 @@ namespace Rauchmelder {
     pending:'Auslöseverzögerung', arming:'Scharfschaltverzögerung', disarming:'Wird unscharf geschaltet',
     triggered:'Alarm ausgelöst', unavailable:'Nicht verfügbar', unknown:'Unbekannt'
   };
-  type Request = {
-    action: Action; started: number; reportedBefore?: string; smokeReport?: string; deviceId?: string;
-    sent: boolean; matched?: boolean; manual?: ManualSiren; originLost?: boolean;
-  };
+  type Request = { action: Action; sent: boolean };
   type NativeAlarmCard = HTMLElement & {hass: Hass; setConfig(config: object): void};
   type AlarmHelpers = {createCardElement(config: object): NativeAlarmCard};
 
@@ -116,7 +113,6 @@ namespace Rauchmelder {
       const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities]);
       if (!force && fingerprint === this.fingerprint) return;
       this.fingerprint = fingerprint;
-      this.observeRequests(hass);
       this.totals = summary(hass, this.c, Date.now(), this.preview);
       for (const update of this.live) update();
     }
@@ -136,49 +132,19 @@ namespace Rauchmelder {
       return reachability(this.source,d,this.c);
     }
     private more(id?: string) { if (!this.preview) more(this,id); }
-    private observeRequests(hass?: Hass) {
-      for (const device of this.c.devices) {
-        const request = this.requests.get(device.id);
-        if (!request) continue;
-        const siren = get(hass,device,'siren_state');
-        const smoke = get(hass,device,'smoke');
-        const report = sirenEvent(siren);
-        const age = Date.parse(report || '') - request.started;
-        const expected = request.action === 'stop' ? 'clear' : request.action;
-        const matches = siren?.state === expected || (request.action === 'stop' && siren?.state === 'silenced');
-        if (request.sent && matches && report !== request.reportedBefore && age >= 0 && age <= 120000) {
-          request.matched = true;
-        }
-
-        if (request.action !== 'pre_alarm' && request.action !== 'fire') continue;
-        if (smoke?.state !== 'off' || sirenEvent(smoke) !== request.smokeReport ||
-            this.registeredDevice(device,hass) !== request.deviceId ||
-            reachability(hass,device,this.c) !== 'online' ||
-            (request.manual && (!matches || report !== request.manual.report)) ||
-            (!matches && report !== request.reportedBefore)) {
-          request.originLost = true;
-          request.manual = undefined;
-        }
-        if (!request.originLost && request.matched && matches && report && request.smokeReport && request.deviceId) {
-          request.manual = {action:request.action,report,smokeReport:request.smokeReport,deviceId:request.deviceId};
-        }
-      }
-    }
-
     private requestText(device: Device) {
       const request = this.requests.get(device.id);
       if (!request) return '';
       const label = actionText[request.action];
       if (!request.sent) return label + ' · Übermittlung läuft';
-      if (request.matched) return label + ' · passender Zustand von Home Assistant gemeldet';
-      return label + ' · übermittelt, Gerätezustand unbestätigt';
+      return label + ' · an Home Assistant übermittelt, Gerätewirkung unbestätigt';
     }
 
     private sirenText(device: Device) {
       if (!this.preview) return this.value(device,'siren_state');
       const labels: Record<Status,string> = {
         ok:'Ruhe', battery:'Ruhe', pre:'Voralarm', fire:'Feueralarmsirene', smoke:'Feueralarmsirene',
-        burglar:'Einbruchalarm', test:'Selbsttest', offline:'Nicht erreichbar', unknown:'Unbekannt'
+        burglar:'Einbruchalarm', test:'Selbsttest', silenced:'Stumm gemeldet', offline:'Nicht erreichbar', unknown:'Unbekannt'
       };
       return labels[this.state(device)] + ' (simuliert)';
     }
@@ -369,7 +335,7 @@ namespace Rauchmelder {
       const report = el('div', 'detail-state');
       report.append(this.badge(source), this.connection(source));
       const siren = button('', () => this.more(source().entities.siren_state), 'siren-state');
-      siren.append(this.text('span', '', () => 'Sirene · ' + this.sirenText(source())));
+      siren.append(this.text('span', '', () => 'Sirene laut Home Assistant · ' + this.sirenText(source())));
       this.live.push(() => { siren.disabled = Boolean(this.preview) || !source().entities.siren_state; });
       this.live.push(() => colored(box,this.state(source())));
       data.append(title, report, siren, this.text('small','request-note',() => this.requestText(source())));
@@ -399,7 +365,9 @@ namespace Rauchmelder {
         title.append(photo(assets.ceiling, 'device-symbol'), el('strong', '', d.name), icon('chevron'));
         const report = el('span', 'tile-status');
         report.append(this.badge(source), this.connection(source));
-        tile.append(title, report, this.text('small','duplicate-note', () =>
+        tile.append(title, report, this.text('small','request-note',() =>
+          get(this._h,d,'siren_state')?.state === 'silenced' && this.state(d) !== 'silenced' ? info.silenced.label : ''));
+        tile.append(this.text('small','duplicate-note', () =>
           alreadyAssigned(this.source,this.c.devices,d,{smoke:d.entities.smoke,deviceId:d.registry_id})
             ? 'Doppelte Gerätezuordnung' : ''));
         for (const f of ['battery', 'linkquality', 'last_seen'] as const) tile.append(this.row(source, f, false));
@@ -422,11 +390,12 @@ namespace Rauchmelder {
       return section;
     }
     private decision(device: Device, action: Action) {
-      return assessCommand(this.source,device,this.c,action,Date.now(),this.requests.get(device.id)?.manual);
+      return assessCommand(this.source,device,this.c,action);
     }
 
-    private registeredDevice(device: Device, hass = this.source) {
-      return hass?.entities?.[device.entities.smoke || '']?.device_id || undefined;
+    private registeredDevice(device: Device, action: Action) {
+      const key = action === 'stop' ? 'alarm' : 'smoke';
+      return this.source?.entities?.[device.entities[key] || '']?.device_id || undefined;
     }
 
     private targetLabel(device: Device) {
@@ -437,7 +406,7 @@ namespace Rauchmelder {
     private plan(targets: Device[], action: Action) {
       return targets.map(device => ({
         device, label:this.targetLabel(device), decision:this.decision(device,action),
-        deviceId:this.registeredDevice(device)
+        deviceId:this.registeredDevice(device,action)
       }));
     }
 
@@ -452,7 +421,7 @@ namespace Rauchmelder {
         ? [label + ' · ' + commandReasons[decision.reason]] : []);
       const confirmation = [actionText[action] + '?'];
       if (action !== 'stop') confirmation.push('Die Sirene kann laut ertönen.');
-      if (action === 'stop') confirmation.push('Der Stopp betrifft die Sirene. Die Rauchmeldung bleibt maßgeblich.');
+      if (action === 'stop') confirmation.push('Nativer Stopp für die Sirene. Das Gerät entscheidet über die Stummschaltung. Die Rauchmeldung bleibt maßgeblich.');
       if (action === 'fire') confirmation.push('Manueller Test der Feueralarmsirene.');
       confirmation.push('Ansteuern: ' + eligible.map(({label}) => label).join(', '));
       if (skipped.length) confirmation.push('Überspringen:\n' + skipped.join('\n'));
@@ -469,7 +438,7 @@ namespace Rauchmelder {
             skipped.push(label + ' · Karte, Verbindung oder Konfiguration geändert.');
             continue;
           }
-          if (this.registeredDevice(device) !== deviceId) {
+          if (this.registeredDevice(device,action) !== deviceId) {
             skipped.push(label + ' · Gerätezuordnung seit der Bestätigung geändert.');
             continue;
           }
@@ -480,11 +449,7 @@ namespace Rauchmelder {
             continue;
           }
           const {domain,service,data} = decision.command;
-          const request: Request = {
-            action, started:Date.now(), sent:false, deviceId,
-            reportedBefore:sirenEvent(get(hass,device,'siren_state')),
-            smokeReport:sirenEvent(get(hass,device,'smoke'))
-          };
+          const request: Request = {action,sent:false};
           this.requests.set(device.id,request);
           try {
             await hass.callService(domain,service,data);
@@ -545,7 +510,7 @@ namespace Rauchmelder {
         const states = this.c.devices.map(device => {
           if (this.preview) return this.state(device);
           const reported = sirenStatus(get(this._h,device,'siren_state'));
-          if (['fire','pre','burglar','test'].includes(reported)) return reported;
+          if (['fire','pre','burglar','test','silenced'].includes(reported)) return reported;
           const connection = this.reachable(device);
           return connection === 'online' ? reported : connection;
         });

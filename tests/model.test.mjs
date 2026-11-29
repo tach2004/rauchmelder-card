@@ -13,8 +13,8 @@ test('smoke outranks prealarm, burglary and offline',()=>{const {c,h,d,entities}
 test('prealarm and test come from reported siren',()=>{const {c,h,d,entities}=sample();for(const [v,w] of [['pre_alarm','pre'],['self_test','test'],['burglar','burglar'],['fire','fire']]){h.states[entities.siren_state]=state(v);assert.equal(M.status(h,d,c),w);}});
 test('battery, unknown, stale and offline states',()=>{const {c,h,d,entities}=sample();h.states[entities.battery]=state('19');assert.equal(M.status(h,d,c),'battery');h.states[entities.battery]=state('unknown');assert.equal(M.status(h,d,c),'unknown');h.states[entities.battery]=state('95');h.states[entities.last_seen]=state('2000-01-01T00:00:00Z');assert.equal(M.status(h,d,c),'offline');h.states[entities.last_seen]=state('bad');assert.equal(M.status(h,d,c),'unknown');h.states[entities.smoke]=state('unavailable');assert.equal(M.status(h,d,c),'offline');});
 test('reject unknown siren enum and aggregate mixed states',()=>{const {c,h,d,entities}=sample();h.states[entities.siren_state]=state('unrecognized');assert.equal(M.status(h,d,c),'unknown');assert.equal(M.summary(h,c).offline,1);});
-test('only safe supported services, disabled by default, no stop for fire',()=>{const {c,h,d,entities}=sample();assert.equal(M.command(h,d,{...c,controls:false},'burglar'),undefined);assert.equal(M.command(h,d,c,'stop'),undefined);assert.equal(M.command(h,d,c,'burglar').data.option,'burglar');assert.equal(M.command(h,d,c,'self_test').service,'turn_on');h.states[entities.siren_state]=state('burglar');assert.equal(M.command(h,d,c,'stop').data.option,'stop');h.states[entities.smoke]=state('on');assert.equal(M.command(h,d,c,'stop'),undefined);assert.equal(M.command(h,d,c,'burglar'),undefined);assert.equal(M.command(h,d,c,'self_test'),undefined);});
-test('burglary stop not offered on stale data or unsupported select',()=>{const {c,h,d,entities}=sample();h.states[entities.siren_state]=state('burglar');h.states[entities.last_seen]=state(new Date(Date.now()-((c.max_age_minutes+1)*60000)).toISOString());assert.equal(M.command(h,d,c,'stop'),undefined);h.states[entities.siren_state]=state('clear');h.states[entities.alarm]=state('stop',{options:['stop']});assert.equal(M.command(h,d,c,'burglar'),undefined);});
+test('manual actions honor configuration; reported smoke blocks starts only',()=>{const {c,h,d,entities}=sample();assert.equal(M.command(h,d,{...c,controls:false},'burglar'),undefined);assert.equal(M.command(h,d,c,'stop').data.option,'stop');assert.equal(M.command(h,d,c,'burglar').data.option,'burglar');assert.equal(M.command(h,d,c,'self_test').service,'turn_on');h.states[entities.siren_state]=state('burglar');assert.equal(M.command(h,d,c,'stop').data.option,'stop');h.states[entities.smoke]=state('on');assert.equal(M.command(h,d,c,'stop').data.option,'stop');assert.equal(M.command(h,d,c,'burglar'),undefined);assert.equal(M.command(h,d,c,'self_test'),undefined);});
+test('stale data does not block stop; unsupported start remains blocked',()=>{const {c,h,d,entities}=sample();h.states[entities.siren_state]=state('burglar');h.states[entities.last_seen]=state(new Date(Date.now()-((c.max_age_minutes+1)*60000)).toISOString());assert.equal(M.command(h,d,c,'stop').data.option,'stop');h.states[entities.siren_state]=state('clear');h.states[entities.alarm]=state('stop',{options:['stop']});assert.equal(M.command(h,d,c,'burglar'),undefined);});
 test('configuration rejects external images and wrong entity domains',()=>{for(const path of ['https://example.org/a.webp','//example.org/a','/local/../a','/local/a?b=x','data:image/png,abc','/local/%2e%2e/a'])assert.equal(M.localImage(path),'');assert.equal(M.localImage('/local/demo.webp'),'/local/demo.webp');const c=M.normalize({devices:[{id:'demo',x:999,y:-8,entities:{smoke:'switch.demo_smoke'}}]});assert.equal(c.devices[0].x,100);assert.equal(c.devices[0].y,0);assert.equal(c.devices[0].entities.smoke,undefined);});
 test('suggestions never select entities from another registry device',()=>{const {h,entities}=sample();h.states['sensor.demo_other_battery']=state('99');h.entities={[entities.smoke]:{device_id:'demo-a'},[entities.battery]:{device_id:'demo-a'},'sensor.demo_other_battery':{device_id:'demo-b'}};assert.equal(M.suggest(h,entities.smoke).battery,entities.battery);});
 test('unavailable data is not zero',()=>{assert.equal(M.display(state('unavailable'),'battery'),'—');assert.equal(M.display(state('0',{unit_of_measurement:'lx'}),'illuminance'),'0 lx');});
@@ -33,12 +33,12 @@ test('controls require verified registry matches for the device, target and repo
   }
 });
 
-test('burglary stop needs a recent siren update in addition to a recent device report', () => {
+test('stop does not depend on timestamps', () => {
   const { c, h, d, entities } = sample();
   h.states[entities.siren_state] = state('burglar', {}, new Date(Date.now() - (c.max_age_minutes + 1) * 60000).toISOString());
-  assert.equal(M.command(h, d, c, 'stop'), undefined);
+  assert.equal(M.command(h, d, c, 'stop').data.option, 'stop');
   h.states[entities.siren_state] = { state: 'burglar', attributes: {} };
-  assert.equal(M.command(h, d, c, 'stop'), undefined);
+  assert.equal(M.command(h, d, c, 'stop').data.option, 'stop');
   h.states[entities.siren_state] = state('burglar');
   assert.equal(M.command(h, d, c, 'stop').data.option, 'stop');
 });
@@ -198,7 +198,7 @@ test('disabled, unavailable, unsupported and incorrectly associated commands exp
   const {h,d,c,entities}=sample();
   const why = (action, config=c) => M.assessCommand(h,d,config,action).reason;
   assert.equal(why('fire',{...c,controls:false}),'disabled');
-  assert.equal(why('stop'),'resting');
+  assert.equal(M.command(h,d,c,'stop').data.option,'stop');
   delete h.entities[entities.alarm];
   assert.equal(why('fire'),'unverified');
   h.entities[entities.alarm]={device_id:'demo-foreign'};
@@ -214,21 +214,15 @@ test('disabled, unavailable, unsupported and incorrectly associated commands exp
   assert.equal(why('burglar'),'smoke');
 });
 
-test('a fire or pre-alarm report cannot be safely silenced using a selector value', () => {
+test('smoke and silenced are independent HA reports', () => {
   const {h,d,c,entities}=sample();
-  for (const mode of ['fire','pre_alarm']) {
-    h.states[entities.alarm]=state(mode,{options:['stop','pre_alarm','fire','burglar']});
-    h.states[entities.siren_state]=state(mode);
-    assert.equal(M.assessCommand(h,d,c,'stop').reason,'origin');
-  }
+  h.states[entities.siren_state]=state('silenced');
+  assert.equal(M.sirenStatus(h.states[entities.siren_state]),'silenced');
+  assert.equal(M.status(h,d,c),'silenced');
   h.states[entities.smoke]=state('on');
   assert.equal(M.status(h,d,c),'smoke');
-  assert.equal(M.assessCommand(h,d,c,'stop').reason,'smoke');
-  h.states[entities.siren_state]=state('burglar');
-  h.states[entities.smoke]=state('off',{},new Date(Date.now()-3*3600000).toISOString());
+  assert.equal(M.info.smoke.color,'#ff505b');
   assert.equal(M.command(h,d,c,'stop').data.option,'stop');
-  h.states[entities.last_seen]=state('2000-01-01T00:00:00Z');
-  assert.equal(M.assessCommand(h,d,c,'stop').reason,'unknown');
 });
 
 test('duplicates count once and conflicting mappings cannot receive repeated commands', () => {
@@ -276,31 +270,39 @@ test('alarm panel mode labels depend on HA feature flags', () => {
   assert.deepEqual([...M.supportedArmingOptions(state('disarmed'))],[]);
 });
 
-test('native stop permits the matching manual siren event and protects new or local alarms', () => {
-  const {h,d,c,entities}=sample();
-  for (const action of ['pre_alarm','fire']) {
-    const smoke = h.states[entities.smoke] = state('off',{},new Date(Date.now()-3*3600000).toISOString());
-    const siren = h.states[entities.siren_state] = state(action);
-    const manual = {action,report:siren.last_updated,smokeReport:smoke.last_updated,deviceId:'demo-detector'};
-    assert.equal(M.assessCommand(h,d,c,'stop',Date.now(),manual).command.data.option,'stop');
-    assert.equal(M.assessCommand(h,d,c,'stop',Date.now(),{...manual,report:'2000-01-01T00:00:00Z'}).reason,'origin');
-    assert.equal(M.assessCommand(h,d,c,'stop',Date.now()).reason,'origin');
-    assert.equal(M.assessCommand(h,d,c,'stop',Date.now(),{...manual,deviceId:'demo-foreign'}).reason,'origin');
-    smoke.state='on';
-    assert.equal(M.assessCommand(h,d,c,'stop',Date.now(),manual).reason,'smoke');
-    smoke.state='unknown';
-    assert.equal(M.assessCommand(h,d,c,'stop',Date.now(),manual).reason,'unknown');
+test('native stop works for the entire smoke and siren matrix with stale or missing data', () => {
+  for (const smoke of ['on','off','unknown','unavailable',undefined]) {
+    for (const siren of ['fire','pre_alarm','burglar','self_test','clear','silenced','unknown','unavailable',undefined]) {
+      const {h,d,c,entities}=sample();
+      const old='2000-01-01T00:00:00Z';
+      h.states[entities.last_seen]=state(old);
+      if (smoke === undefined) delete h.states[entities.smoke];
+      else h.states[entities.smoke]=state(smoke,{},old);
+      if (siren === undefined) delete h.states[entities.siren_state];
+      else h.states[entities.siren_state]=state(siren,{},old);
+      h.states[entities.alarm].state='unavailable';
+      const cmd=M.command(h,d,c,'stop');
+      assert.equal(cmd.domain,'select');
+      assert.equal(cmd.service,'select_option');
+      assert.equal(cmd.data.option,'stop');
+      assert.equal(cmd.data.entity_id,entities.alarm);
+    }
   }
 });
 
-test('native stop skips muted and quiet devices and does not invent a self-test cancel', () => {
+test('native stop still requires a verified unique select that advertises stop', () => {
   const {h,d,c,entities}=sample();
-  for (const mode of ['clear','silenced']) {
-    h.states[entities.siren_state]=state(mode);
-    assert.equal(M.assessCommand(h,d,c,'stop').reason,'resting');
-  }
-  h.states[entities.siren_state]=state('self_test');
-  assert.equal(M.assessCommand(h,d,c,'stop').reason,'test_stop');
+  assert.equal(M.assessCommand(h,d,{...c,controls:false},'stop').reason,'disabled');
+  h.states[entities.alarm].attributes.options=['fire'];
+  assert.equal(M.assessCommand(h,d,c,'stop').reason,'unsupported');
+  h.states[entities.alarm].attributes.options=['stop'];
+  h.entities[entities.alarm].device_id='demo-foreign';
+  assert.equal(M.assessCommand(h,d,c,'stop').reason,'missing');
+  delete h.entities[entities.alarm];
+  assert.equal(M.assessCommand(h,d,c,'stop').reason,'unverified');
+  h.entities[entities.alarm]={device_id:'demo-detector'};
+  c.devices.push({...d,id:'demo-duplicate'});
+  assert.equal(M.assessCommand(h,d,c,'stop').reason,'duplicate');
 });
 
 test('availability must be assigned to the same physical detector', () => {

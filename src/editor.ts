@@ -541,7 +541,7 @@ namespace Rauchmelder {
       }
 
       const banner = el('strong','preview-warning','VISUELLER TEST – KEIN ECHTER ALARM');
-      const options: Status[] = ['ok','pre','smoke','fire','burglar','test','battery','offline','unknown'];
+      const options: Status[] = ['ok','pre','smoke','fire','burglar','test','battery','silenced','offline','unknown'];
       const group = this.select('Zustand auf alle anwenden','preview-all','',[
         {key:'',name:'Zustand auswählen'}, ...options.map(state=>({key:state,name:previewLabel(state)}))
       ], value => {

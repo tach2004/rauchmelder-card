@@ -84,11 +84,19 @@ try {
   await send('Network.enable');
   await send('Runtime.enable');
   await send('Page.navigate',{url:origin+'/'});
-  for (let i=0; i<100; i++){
-    if(await page.evaluate(()=>Boolean(window.demo && customElements.get('rauchmelder-card')))) break;
-    await delay(50);
-  }
-  assert.ok(await page.evaluate(()=>Boolean(window.demo)), 'Fixture did not load');
+  const ready = async () => {
+    for (let i=0; i<100; i++){
+      if(await page.evaluate(()=>Boolean(window.demo && customElements.get('rauchmelder-card')))) return;
+      await delay(50);
+    }
+    assert.fail('Fixture did not load');
+  };
+  page.reload = async () => {
+    await page.evaluate(()=>{ delete window.demo; });
+    await send('Page.reload');
+    await ready();
+  };
+  await ready();
   await testCard(page);
   await testEditor(page);
   if (process.argv.includes('--screenshots')){

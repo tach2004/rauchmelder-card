@@ -118,7 +118,7 @@ async function testStates(page) {
   const cases=[
     ['siren_state','pre_alarm','pre'],['siren_state','burglar','burglar'],['siren_state','self_test','test'],
     ['battery','12','battery'],['smoke','unavailable','offline'],['smoke','unknown','unknown'],
-    ['smoke',null,'unknown'],['last_seen','2000-01-01T00:00:00Z','offline'],['siren_state','fire','fire'],['smoke','on','smoke']
+    ['smoke',null,'unknown'],['last_seen','2000-01-01T00:00:00Z','offline'],['siren_state','fire','fire'],['siren_state','silenced','silenced'],['smoke','on','smoke']
   ];
   for(const [field,value,status] of cases){
     const actual=await page.evaluate((field,value)=>{
@@ -402,7 +402,7 @@ async function testVisualPreview(page) {
   assert.equal(setup,'VISUELLER TEST – KEIN ECHTER ALARM');
   for (const [status,color,pulse] of [['ok','#5bf58b',false],['pre','#ffad42',true],
     ['smoke','#ff505b',true],['fire','#ff505b',true],['burglar','#bf86ff',true],['test','#55c6ff',true],
-    ['battery','#f3d45d',false],['offline','#a2a9b0',false],['unknown','#a2a9b0',false]]) {
+    ['battery','#f3d45d',false],['silenced','#a2a9b0',false],['offline','#a2a9b0',false],['unknown','#a2a9b0',false]]) {
     const state=await page.evaluate(status=>{
       const {root,card}=window.statusPreview;
       const all=root.querySelector('[data-input=preview-all]');
@@ -540,6 +540,9 @@ async function testTargetModesAndStop(page) {
     const active={state:'fire',attributes:{},last_updated:new Date(Date.now()).toISOString()};
     hass.states[entity.siren_state]=active;
     card.hass=hass;
+    root.querySelectorAll('.tile')[1].click();
+    const receipt=root.querySelector('.detail .request-note').textContent;
+    const haSiren=root.querySelector('.detail .siren-state').textContent;
     const stop=root.querySelector('.alarm [data-action=stop]');
     const permitted=!stop.disabled;
     stop.click();
@@ -548,15 +551,95 @@ async function testTargetModesAndStop(page) {
     const stopped=[...hass.calls];
     root.querySelector('.all-open').click();
     const allTargets=root.querySelector('.group-targets').textContent;
-    return {ids,named,requested,confirmation,permitted,afterStop,stopped,allTargets,excluded:config.devices[2].name};
+    return {ids,named,requested,confirmation,receipt,haSiren,permitted,afterStop,stopped,allTargets,excluded:config.devices[2].name};
   });
   assert.deepEqual(outcome.requested.map(call=>call.data.entity_id),[outcome.ids[1]]);
   assert.ok(outcome.confirmation.includes(outcome.named) && !outcome.confirmation.includes(outcome.excluded));
   assert.ok(outcome.permitted);
+  assert.match(outcome.receipt,/an Home Assistant übermittelt, Gerätewirkung unbestätigt/);
+  assert.match(outcome.haSiren,/laut Home Assistant/);
   assert.equal(outcome.stopped[1].data.option,'stop');
   assert.equal(outcome.afterStop,'fire','transmitted stop does not clear the reported alarm');
   assert.match(outcome.allTargets,/Alle freigegebenen Melder/);
   assert.ok(!outcome.allTargets.includes(outcome.excluded));
+}
+
+async function testStopAfterReload(page) {
+  await page.reload();
+  const results=await page.evaluate(async()=>{
+    const results=[];
+    for (const [smoke,siren] of [['on','fire'],['off','pre_alarm'],['on','burglar'],
+      ['unknown','self_test'],['off','clear'],['on','silenced'],['unavailable','unknown'],[null,null]]) {
+      const {card,config,hass}=window.demo.mountCard(1,{controls:true});
+      const root=card.shadowRoot;
+      const {entities}=config.devices[0];
+      const old='2000-01-01T00:00:00Z';
+      for (const [id,value] of [[entities.smoke,smoke],[entities.siren_state,siren]]) {
+        if (value===null) delete hass.states[id];
+        else Object.assign(hass.states[id],{state:value,last_updated:old,last_reported:old});
+      }
+      hass.states[entities.last_seen].state=old;
+      card.hass=hass;
+      const live=JSON.stringify(hass.states);
+      const statusBefore=root.querySelector('.summary').dataset.status;
+      root.querySelector('.single-open').click();
+      const stop=root.querySelector('.single-actions [data-action=stop]');
+      window.confirm=()=>false;
+      stop.click();
+      const cancelled=hass.calls.length;
+      window.confirm=()=>true;
+      stop.click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+      results.push({smoke,siren,cancelled,calls:hass.calls,entity:entities.alarm,
+        statesIntact:JSON.stringify(hass.states)===live,statusBefore,status:root.querySelector('.summary').dataset.status,
+        detail:root.querySelector('.detail').textContent,alarm:root.querySelector('.alarm-status').textContent});
+      root.querySelector('dialog[open]').close();
+    }
+    return results;
+  });
+  for (const result of results) {
+    assert.equal(result.cancelled,0);
+    assert.deepEqual(result.calls,[{domain:'select',service:'select_option',data:{entity_id:result.entity,option:'stop'}}]);
+    assert.ok(result.statesIntact);
+    assert.equal(result.status,result.statusBefore);
+    if (result.smoke==='on') assert.equal(result.status,'smoke');
+    if (result.siren==='silenced') {
+      assert.match(result.detail,/Stumm gemeldet/);
+      assert.match(result.alarm,/Sirene stumm gemeldet/);
+    }
+  }
+}
+
+async function testStopGroupAndCommunication(page) {
+  await mount(page,4,{controls:true});
+  const result=await page.evaluate(async()=>{
+    const {card,config,hass}=window.demo.current;
+    const [first,second,third,fourth]=config.devices;
+    // The duplicate entry must not cause a second write to the same physical melder.
+    fourth.registry_id=third.registry_id;
+    fourth.entities={...third.entities};
+    hass.states[first.entities.smoke].state='on';
+    hass.states[first.entities.siren_state].state='fire';
+    hass.states[second.entities.siren_state].state='clear';
+    card.setConfig(config);
+    card.hass=hass;
+    let confirmation='';
+    window.confirm=message=>{confirmation=message;return true;};
+    hass.callService=async(domain,service,data)=>{
+      hass.calls.push({domain,service,data});
+      if (data.entity_id===first.entities.alarm) throw Error('Synthetic transport failure');
+    };
+    card.shadowRoot.querySelector('.alarm [data-action=stop]').click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    return {ids:hass.calls.map(call=>call.data.entity_id),expected:[first.entities.alarm,second.entities.alarm],
+      confirmation,targets:[first.name,second.name],message:card.shadowRoot.querySelector('.message').textContent};
+  });
+  assert.deepEqual(result.ids,result.expected);
+  for (const name of result.targets) assert.ok(result.confirmation.includes(name));
+  assert.match(result.message,/Übermittelt \(1\)/);
+  assert.match(result.message,/Fehlgeschlagen \(1\)/);
+  assert.match(result.message,/Übersprungen \(2\)/);
+  assert.doesNotMatch(result.message,/erfolgreich stumm/i);
 }
 
 async function testPassiveLifecycle(page) {
@@ -682,6 +765,8 @@ export async function testCard(page) {
   await testVisualPreview(page);
   await testLargePreview(page);
   await testTargetModesAndStop(page);
+  await testStopAfterReload(page);
+  await testStopGroupAndCommunication(page);
   await testPassiveLifecycle(page);
   await testReconnectDoesNotResumeCommands(page);
   await testNativeAlarmPresentation(page);

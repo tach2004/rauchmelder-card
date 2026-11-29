@@ -75,10 +75,10 @@ var Rauchmelder;
     }
     Rauchmelder.EntityRegistryView = EntityRegistryView;
     Rauchmelder.info = {
-        smoke: { label: 'Rauch erkannt', color: '#ff505b', rank: 9 }, fire: { label: 'Feueralarmsirene', color: '#ff505b', rank: 8 }, pre: { label: 'Voralarm', color: '#ffad42', rank: 7 },
+        smoke: { label: 'Rauch erkannt', color: '#ff505b', rank: 9 }, fire: { label: 'Feueralarmsirene gemeldet', color: '#ff505b', rank: 8 }, pre: { label: 'Voralarm', color: '#ffad42', rank: 7 },
         burglar: { label: 'Einbruchalarm', color: '#bf86ff', rank: 6 }, test: { label: 'Selbsttest', color: '#55c6ff', rank: 3 },
         offline: { label: 'Nicht erreichbar', color: '#a2a9b0', rank: 5 }, unknown: { label: 'Status unbekannt', color: '#a2a9b0', rank: 4 },
-        battery: { label: 'Batteriewarnung', color: '#f3d45d', rank: 2 }, ok: { label: 'Kein Rauch gemeldet', color: '#5bf58b', rank: 1 }
+        battery: { label: 'Batteriewarnung', color: '#f3d45d', rank: 2 }, silenced: { label: 'Sirene stumm gemeldet', color: '#a2a9b0', rank: 1.5 }, ok: { label: 'Kein Rauch gemeldet', color: '#5bf58b', rank: 1 }
     };
     function previewLabel(state) {
         if (state === 'ok')
@@ -94,6 +94,7 @@ var Rauchmelder;
             case 'pre_alarm': return 'pre';
             case 'burglar': return 'burglar';
             case 'self_test': return 'test';
+            case 'silenced': return 'silenced';
             case 'clear': return 'ok';
             case 'unavailable': return 'offline';
             default: return 'unknown';
@@ -254,7 +255,7 @@ var Rauchmelder;
         const connection = reachability(h, d, c, now);
         if (connection !== 'online')
             return connection;
-        if (smoke?.state !== 'off' || !['clear', 'self_test'].includes(mode || ''))
+        if (smoke?.state !== 'off' || !['clear', 'self_test', 'silenced'].includes(mode || ''))
             return 'unknown';
         if (mode === 'self_test')
             return 'test';
@@ -262,7 +263,7 @@ var Rauchmelder;
             return 'battery';
         if (d.entities.battery && batteryLevel(Rauchmelder.get(h, d, 'battery')) === undefined)
             return 'unknown';
-        return 'ok';
+        return mode === 'silenced' ? 'silenced' : 'ok';
     }
     Rauchmelder.status = status;
     Rauchmelder.alarmStatus = (state) => ['smoke', 'fire', 'pre', 'burglar'].includes(state);
@@ -462,26 +463,41 @@ var Rauchmelder;
         duplicate: 'Doppelte Geräte- oder Befehlszuordnung im Editor prüfen.',
         unverified: 'Gerätezuordnung im Home-Assistant-Register nicht eindeutig verifiziert.',
         active: 'Eine andere Sirenenmeldung ist aktiv.',
-        origin: 'Die Ursache der Sirenenmeldung ist unklar. Ein Stopp aus der Karte bleibt gesperrt.',
-        test_stop: 'Für den laufenden Geräteselbsttest ist kein Abbruch über die Alarm-Entität bestätigt.',
         busy: 'Ein Befehl wird bereits ausgeführt.',
         none: 'Kein Melder ausgewählt.',
         preview: 'Im visuellen Test sind echte Befehle gesperrt.',
-        already: 'Gewünschter Zustand bereits gemeldet.',
-        resting: 'Sirene bereits in Ruhe.'
+        already: 'Gewünschter Zustand bereits gemeldet.'
     };
-    function fresh(report, now, maxAge) {
-        const age = now - Date.parse(report || '');
-        return age >= 0 && age <= maxAge;
+    function stopCommand(h, d, c) {
+        const target = d.entities.alarm;
+        if (!target || !matchesField(h, target, 'alarm'))
+            return { reason: 'missing' };
+        const targetOwner = (device) => h.entities?.[device.entities.alarm || '']?.device_id;
+        const owner = targetOwner(d);
+        const smokeOwner = h.entities?.[d.entities.smoke || '']?.device_id;
+        if (owner && ((d.registry_id && owner !== d.registry_id) || (smokeOwner && owner !== smokeOwner))) {
+            return { reason: 'missing' };
+        }
+        if (!owner || (!d.registry_id && !smokeOwner))
+            return { reason: 'unverified' };
+        if (alreadyAssigned(h, c.devices, d, deviceSource(d)) ||
+            c.devices.some(other => other.id !== d.id && targetOwner(other) === owner)) {
+            return { reason: 'duplicate' };
+        }
+        const options = h.states[target]?.attributes.options;
+        if (!Array.isArray(options) || !options.includes('stop'))
+            return { reason: 'unsupported' };
+        return { command: { domain: 'select', service: 'select_option', data: { entity_id: target, option: 'stop' } } };
     }
-    Rauchmelder.sirenEvent = (state) => state?.last_changed || state?.last_updated;
-    function assessCommand(h, d, c, action, now = Date.now(), manual) {
+    function assessCommand(h, d, c, action, now = Date.now()) {
         if (!c.controls)
             return { reason: 'disabled' };
         if (!Rauchmelder.actions.includes(action))
             return { reason: 'unsupported' };
         if (!h)
             return { reason: 'unknown' };
+        if (action === 'stop')
+            return stopCommand(h, d, c);
         const smoke = Rauchmelder.get(h, d, 'smoke');
         const siren = Rauchmelder.get(h, d, 'siren_state');
         if (smoke?.state === 'on')
@@ -521,35 +537,13 @@ var Rauchmelder;
         if (action !== 'self_test' && (!Array.isArray(state.attributes.options) || !state.attributes.options.includes(action))) {
             return { reason: 'unsupported' };
         }
-        if (action === 'stop') {
-            if (siren.state === 'clear' || siren.state === 'silenced')
-                return { reason: 'resting' };
-            if (siren.state === 'self_test')
-                return { reason: 'test_stop' };
-            if (!['burglar', 'fire', 'pre_alarm'].includes(siren.state))
-                return { reason: 'unknown' };
-            if (siren.state !== 'burglar' && (manual?.action !== siren.state ||
-                manual.deviceId !== deviceId || manual.report !== Rauchmelder.sirenEvent(siren) || manual.smokeReport !== Rauchmelder.sirenEvent(smoke))) {
-                return { reason: 'origin' };
-            }
-            // A sleeping detector may keep reporting the same smoke value for hours. A
-            // verified current connection, a known smoke state and a dated siren report
-            // are required without imposing three simultaneous fresh Zigbee updates.
-            const maxAge = (c.max_age_minutes || 1500) * 60000;
-            if (!fresh(siren.last_reported || siren.last_updated, now, maxAge) ||
-                reachability(h, d, { ...c, max_age_minutes: c.max_age_minutes || 1500 }, now) !== 'online') {
-                return { reason: 'unknown' };
-            }
-        }
-        else {
-            if (action === siren.state || (action === 'self_test' && state.state === 'on'))
-                return { reason: 'already' };
-            if (['fire', 'pre_alarm', 'burglar', 'self_test'].includes(siren.state))
-                return { reason: 'active' };
-            if (siren.state !== 'clear' || (action === 'self_test' && state.state !== 'off') ||
-                (d.entities.battery && batteryLevel(Rauchmelder.get(h, d, 'battery')) === undefined))
-                return { reason: 'unknown' };
-        }
+        if (action === siren.state || (action === 'self_test' && state.state === 'on'))
+            return { reason: 'already' };
+        if (['fire', 'pre_alarm', 'burglar', 'self_test'].includes(siren.state))
+            return { reason: 'active' };
+        if (siren.state !== 'clear' || (action === 'self_test' && state.state !== 'off') ||
+            (d.entities.battery && batteryLevel(Rauchmelder.get(h, d, 'battery')) === undefined))
+            return { reason: 'unknown' };
         return action === 'self_test'
             ? { command: { domain: 'switch', service: 'turn_on', data: { entity_id: target } } }
             : { command: { domain: 'select', service: 'select_option', data: { entity_id: target, option: action } } };
@@ -1512,7 +1506,7 @@ var Rauchmelder;
                 return area;
             }
             const banner = Rauchmelder.el('strong', 'preview-warning', 'VISUELLER TEST – KEIN ECHTER ALARM');
-            const options = ['ok', 'pre', 'smoke', 'fire', 'burglar', 'test', 'battery', 'offline', 'unknown'];
+            const options = ['ok', 'pre', 'smoke', 'fire', 'burglar', 'test', 'battery', 'silenced', 'offline', 'unknown'];
             const group = this.select('Zustand auf alle anwenden', 'preview-all', '', [
                 { key: '', name: 'Zustand auswählen' }, ...options.map(state => ({ key: state, name: Rauchmelder.previewLabel(state) }))
             ], value => {
@@ -1706,7 +1700,6 @@ var Rauchmelder;
             if (!force && fingerprint === this.fingerprint)
                 return;
             this.fingerprint = fingerprint;
-            this.observeRequests(hass);
             this.totals = Rauchmelder.summary(hass, this.c, Date.now(), this.preview);
             for (const update of this.live)
                 update();
@@ -1730,35 +1723,6 @@ var Rauchmelder;
         }
         more(id) { if (!this.preview)
             Rauchmelder.more(this, id); }
-        observeRequests(hass) {
-            for (const device of this.c.devices) {
-                const request = this.requests.get(device.id);
-                if (!request)
-                    continue;
-                const siren = Rauchmelder.get(hass, device, 'siren_state');
-                const smoke = Rauchmelder.get(hass, device, 'smoke');
-                const report = Rauchmelder.sirenEvent(siren);
-                const age = Date.parse(report || '') - request.started;
-                const expected = request.action === 'stop' ? 'clear' : request.action;
-                const matches = siren?.state === expected || (request.action === 'stop' && siren?.state === 'silenced');
-                if (request.sent && matches && report !== request.reportedBefore && age >= 0 && age <= 120000) {
-                    request.matched = true;
-                }
-                if (request.action !== 'pre_alarm' && request.action !== 'fire')
-                    continue;
-                if (smoke?.state !== 'off' || Rauchmelder.sirenEvent(smoke) !== request.smokeReport ||
-                    this.registeredDevice(device, hass) !== request.deviceId ||
-                    Rauchmelder.reachability(hass, device, this.c) !== 'online' ||
-                    (request.manual && (!matches || report !== request.manual.report)) ||
-                    (!matches && report !== request.reportedBefore)) {
-                    request.originLost = true;
-                    request.manual = undefined;
-                }
-                if (!request.originLost && request.matched && matches && report && request.smokeReport && request.deviceId) {
-                    request.manual = { action: request.action, report, smokeReport: request.smokeReport, deviceId: request.deviceId };
-                }
-            }
-        }
         requestText(device) {
             const request = this.requests.get(device.id);
             if (!request)
@@ -1766,16 +1730,14 @@ var Rauchmelder;
             const label = actionText[request.action];
             if (!request.sent)
                 return label + ' · Übermittlung läuft';
-            if (request.matched)
-                return label + ' · passender Zustand von Home Assistant gemeldet';
-            return label + ' · übermittelt, Gerätezustand unbestätigt';
+            return label + ' · an Home Assistant übermittelt, Gerätewirkung unbestätigt';
         }
         sirenText(device) {
             if (!this.preview)
                 return this.value(device, 'siren_state');
             const labels = {
                 ok: 'Ruhe', battery: 'Ruhe', pre: 'Voralarm', fire: 'Feueralarmsirene', smoke: 'Feueralarmsirene',
-                burglar: 'Einbruchalarm', test: 'Selbsttest', offline: 'Nicht erreichbar', unknown: 'Unbekannt'
+                burglar: 'Einbruchalarm', test: 'Selbsttest', silenced: 'Stumm gemeldet', offline: 'Nicht erreichbar', unknown: 'Unbekannt'
             };
             return labels[this.state(device)] + ' (simuliert)';
         }
@@ -1970,7 +1932,7 @@ var Rauchmelder;
             const report = Rauchmelder.el('div', 'detail-state');
             report.append(this.badge(source), this.connection(source));
             const siren = Rauchmelder.button('', () => this.more(source().entities.siren_state), 'siren-state');
-            siren.append(this.text('span', '', () => 'Sirene · ' + this.sirenText(source())));
+            siren.append(this.text('span', '', () => 'Sirene laut Home Assistant · ' + this.sirenText(source())));
             this.live.push(() => { siren.disabled = Boolean(this.preview) || !source().entities.siren_state; });
             this.live.push(() => Rauchmelder.colored(box, this.state(source())));
             data.append(title, report, siren, this.text('small', 'request-note', () => this.requestText(source())));
@@ -2002,7 +1964,8 @@ var Rauchmelder;
                 title.append(Rauchmelder.photo(Rauchmelder.assets.ceiling, 'device-symbol'), Rauchmelder.el('strong', '', d.name), Rauchmelder.icon('chevron'));
                 const report = Rauchmelder.el('span', 'tile-status');
                 report.append(this.badge(source), this.connection(source));
-                tile.append(title, report, this.text('small', 'duplicate-note', () => Rauchmelder.alreadyAssigned(this.source, this.c.devices, d, { smoke: d.entities.smoke, deviceId: d.registry_id })
+                tile.append(title, report, this.text('small', 'request-note', () => Rauchmelder.get(this._h, d, 'siren_state')?.state === 'silenced' && this.state(d) !== 'silenced' ? Rauchmelder.info.silenced.label : ''));
+                tile.append(this.text('small', 'duplicate-note', () => Rauchmelder.alreadyAssigned(this.source, this.c.devices, d, { smoke: d.entities.smoke, deviceId: d.registry_id })
                     ? 'Doppelte Gerätezuordnung' : ''));
                 for (const f of ['battery', 'linkquality', 'last_seen'])
                     tile.append(this.row(source, f, false));
@@ -2026,10 +1989,11 @@ var Rauchmelder;
             return section;
         }
         decision(device, action) {
-            return Rauchmelder.assessCommand(this.source, device, this.c, action, Date.now(), this.requests.get(device.id)?.manual);
+            return Rauchmelder.assessCommand(this.source, device, this.c, action);
         }
-        registeredDevice(device, hass = this.source) {
-            return hass?.entities?.[device.entities.smoke || '']?.device_id || undefined;
+        registeredDevice(device, action) {
+            const key = action === 'stop' ? 'alarm' : 'smoke';
+            return this.source?.entities?.[device.entities[key] || '']?.device_id || undefined;
         }
         targetLabel(device) {
             return this.c.devices.some(other => other.id !== device.id && other.name === device.name)
@@ -2038,7 +2002,7 @@ var Rauchmelder;
         plan(targets, action) {
             return targets.map(device => ({
                 device, label: this.targetLabel(device), decision: this.decision(device, action),
-                deviceId: this.registeredDevice(device)
+                deviceId: this.registeredDevice(device, action)
             }));
         }
         async act(targets, action) {
@@ -2056,7 +2020,7 @@ var Rauchmelder;
             if (action !== 'stop')
                 confirmation.push('Die Sirene kann laut ertönen.');
             if (action === 'stop')
-                confirmation.push('Der Stopp betrifft die Sirene. Die Rauchmeldung bleibt maßgeblich.');
+                confirmation.push('Nativer Stopp für die Sirene. Das Gerät entscheidet über die Stummschaltung. Die Rauchmeldung bleibt maßgeblich.');
             if (action === 'fire')
                 confirmation.push('Manueller Test der Feueralarmsirene.');
             confirmation.push('Ansteuern: ' + eligible.map(({ label }) => label).join(', '));
@@ -2075,7 +2039,7 @@ var Rauchmelder;
                         skipped.push(label + ' · Karte, Verbindung oder Konfiguration geändert.');
                         continue;
                     }
-                    if (this.registeredDevice(device) !== deviceId) {
+                    if (this.registeredDevice(device, action) !== deviceId) {
                         skipped.push(label + ' · Gerätezuordnung seit der Bestätigung geändert.');
                         continue;
                     }
@@ -2086,11 +2050,7 @@ var Rauchmelder;
                         continue;
                     }
                     const { domain, service, data } = decision.command;
-                    const request = {
-                        action, started: Date.now(), sent: false, deviceId,
-                        reportedBefore: Rauchmelder.sirenEvent(Rauchmelder.get(hass, device, 'siren_state')),
-                        smokeReport: Rauchmelder.sirenEvent(Rauchmelder.get(hass, device, 'smoke'))
-                    };
+                    const request = { action, sent: false };
                     this.requests.set(device.id, request);
                     try {
                         await hass.callService(domain, service, data);
@@ -2160,7 +2120,7 @@ var Rauchmelder;
                     if (this.preview)
                         return this.state(device);
                     const reported = Rauchmelder.sirenStatus(Rauchmelder.get(this._h, device, 'siren_state'));
-                    if (['fire', 'pre', 'burglar', 'test'].includes(reported))
+                    if (['fire', 'pre', 'burglar', 'test', 'silenced'].includes(reported))
                         return reported;
                     const connection = this.reachable(device);
                     return connection === 'online' ? reported : connection;
