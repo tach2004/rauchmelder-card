@@ -8,7 +8,7 @@ namespace Rauchmelder {
   } as const;
   export type Field = keyof typeof fields;
   const profileFields = Object.keys(fields) as Field[];
-  export type State = {state: string; attributes: Record<string, unknown>; last_updated?: string; last_reported?: string};
+  export type State = {state: string; attributes: Record<string, unknown>; last_updated?: string; last_reported?: string; last_changed?: string};
   export type RegistryEntry = {
     device_id?: string | null; entity_id?: string; name?: string | null; original_name?: string | null;
     unique_id?: string; device_class?: string | null; original_device_class?: string | null;
@@ -187,12 +187,21 @@ namespace Rauchmelder {
     return battery !== undefined && battery <= c.battery_warning;
   }
   export type Reachability = 'online'|'offline'|'unknown';
+  export function availabilityAssignment(h: Hass | undefined, d: Device): 'ok'|'missing'|'unverified' {
+    if (!d.availability) return 'ok';
+    const device = h?.entities?.[d.entities.smoke || '']?.device_id;
+    const assigned = h?.entities?.[d.availability]?.device_id;
+    if (assigned && (device || d.registry_id) && assigned !== (device || d.registry_id)) return 'missing';
+    return device && assigned ? 'ok' : 'unverified';
+  }
   export function reachability(h:Hass|undefined,d:Device,c:Config,now=Date.now()):Reachability {
     if (!h) return 'unknown';
     if (h.connected===false || h.connection?.connected===false) return 'offline';
     const smoke=get(h,d,'smoke'), siren=get(h,d,'siren_state');
+    if (smoke?.state==='unavailable' || siren?.state==='unavailable') return 'offline';
+    if (availabilityAssignment(h,d) !== 'ok') return 'unknown';
     const available = d.availability ? h.states[d.availability]?.state : undefined;
-    if (available==='off' || available==='unavailable' || smoke?.state==='unavailable' || siren?.state==='unavailable') return 'offline';
+    if (available==='off' || available==='unavailable') return 'offline';
     if (d.availability && available!=='on') return 'unknown';
     if (c.max_age_minutes>0) {
       const seen = get(h,d,'last_seen');
@@ -404,11 +413,12 @@ namespace Rauchmelder {
     unsupported: 'Das Gerät unterstützt diese Option nicht.',
     offline: 'Melder nicht erreichbar.',
     unknown: 'Gerätezustand unbekannt oder veraltet.',
-    smoke: 'Rauch erkannt. Die lokale Warnung hat Vorrang.',
+    smoke: 'Rauch erkannt. Der auslösende Melder lässt sich nur am Gerät stummschalten.',
     duplicate: 'Doppelte Geräte- oder Befehlszuordnung im Editor prüfen.',
     unverified: 'Gerätezuordnung im Home-Assistant-Register nicht eindeutig verifiziert.',
     active: 'Eine andere Sirenenmeldung ist aktiv.',
-    origin: 'Diese Warnsirene kann von einem Rauchereignis stammen.',
+    origin: 'Die Ursache der Sirenenmeldung ist unklar. Ein Stopp aus der Karte bleibt gesperrt.',
+    test_stop: 'Für den laufenden Geräteselbsttest ist kein Abbruch über die Alarm-Entität bestätigt.',
     busy: 'Ein Befehl wird bereits ausgeführt.',
     none: 'Kein Melder ausgewählt.',
     preview: 'Im visuellen Test sind echte Befehle gesperrt.',
@@ -423,7 +433,10 @@ namespace Rauchmelder {
     return age >= 0 && age <= maxAge;
   }
 
-  export function assessCommand(h: Hass | undefined, d: Device, c: Config, action: Action, now = Date.now()): CommandDecision {
+  export type ManualSiren = { action: 'pre_alarm'|'fire'; report: string; smokeReport: string; deviceId: string };
+  export const sirenEvent = (state?: State) => state?.last_changed || state?.last_updated;
+
+  export function assessCommand(h: Hass | undefined, d: Device, c: Config, action: Action, now = Date.now(), manual?: ManualSiren): CommandDecision {
     if (!c.controls) return { reason: 'disabled' };
     if (!actions.includes(action)) return { reason: 'unsupported' };
     if (!h) return { reason: 'unknown' };
@@ -433,7 +446,7 @@ namespace Rauchmelder {
 
     const field = action === 'self_test' ? 'self_test' : 'alarm';
     const required: Field[] = ['smoke','siren_state',field];
-    if (d.entities.last_seen || action === 'stop') required.push('last_seen');
+    if (d.entities.last_seen) required.push('last_seen');
     if (required.some(key => !d.entities[key] || !matchesField(h,d.entities[key]!,key))) {
       return { reason: 'missing' };
     }
@@ -453,6 +466,8 @@ namespace Rauchmelder {
       return { reason: 'unverified' };
     }
 
+    const availability = availabilityAssignment(h,d);
+    if (availability !== 'ok') return { reason: availability };
     const state = h.states[target];
     if (reachability(h,d,{...c,max_age_minutes:0},now) === 'offline' || state?.state === 'unavailable') {
       return { reason: 'offline' };
@@ -465,15 +480,21 @@ namespace Rauchmelder {
     }
 
     if (action === 'stop') {
-      if (siren.state === 'clear') return { reason: 'resting' };
-      // The alarm selector is a requested mode, and neither it nor a local request proves
-      // that a reported fire or pre-alarm was initiated manually.
-      if (siren.state === 'fire' || siren.state === 'pre_alarm') return { reason: 'origin' };
-      if (siren.state === 'self_test') return { reason: 'active' };
-      if (siren.state !== 'burglar') return { reason: 'unknown' };
-      const maxAge = Math.min(c.max_age_minutes * 60000,120000);
-      if (!maxAge || ![get(h,d,'last_seen')?.state,siren.last_updated,smoke.last_reported || smoke.last_updated]
-        .every(report => fresh(report,now,maxAge))) return { reason: 'unknown' };
+      if (siren.state === 'clear' || siren.state === 'silenced') return { reason: 'resting' };
+      if (siren.state === 'self_test') return { reason: 'test_stop' };
+      if (!['burglar','fire','pre_alarm'].includes(siren.state)) return { reason: 'unknown' };
+      if (siren.state !== 'burglar' && (manual?.action !== siren.state ||
+          manual.deviceId !== deviceId || manual.report !== sirenEvent(siren) || manual.smokeReport !== sirenEvent(smoke))) {
+        return { reason: 'origin' };
+      }
+      // A sleeping detector may keep reporting the same smoke value for hours. A
+      // verified current connection, a known smoke state and a dated siren report
+      // are required without imposing three simultaneous fresh Zigbee updates.
+      const maxAge = (c.max_age_minutes || 1500) * 60000;
+      if (!fresh(siren.last_reported || siren.last_updated,now,maxAge) ||
+          reachability(h,d,{...c,max_age_minutes:c.max_age_minutes || 1500},now)!=='online') {
+        return { reason: 'unknown' };
+      }
     } else {
       if (action === siren.state || (action === 'self_test' && state.state === 'on')) return { reason: 'already' };
       if (['fire','pre_alarm','burglar','self_test'].includes(siren.state)) return { reason: 'active' };
@@ -491,10 +512,15 @@ namespace Rauchmelder {
     return 'command' in result ? result.command : undefined;
   }
 
-  export function supportedArmingModes(state?: State) {
+  const alarmModes = [
+    { key:'arm_away', label:'Abwesend', feature:2 },
+    { key:'arm_home', label:'Anwesend', feature:1 },
+    { key:'arm_night', label:'Nachtmodus', feature:4 }
+  ] as const;
+
+  export function supportedArmingOptions(state?: State) {
     const mask = state?.attributes.supported_features;
     if (typeof mask !== 'number') return [];
-    return ([[2,'Abwesenheit'],[1,'Anwesenheit'],[4,'Nachtmodus']] as const)
-      .filter(([feature]) => Boolean(mask & feature)).map(([,label]) => label);
+    return alarmModes.filter(mode => Boolean(mask & mode.feature));
   }
 }

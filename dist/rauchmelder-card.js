@@ -188,14 +188,28 @@ var Rauchmelder;
         return battery !== undefined && battery <= c.battery_warning;
     }
     Rauchmelder.lowBattery = lowBattery;
+    function availabilityAssignment(h, d) {
+        if (!d.availability)
+            return 'ok';
+        const device = h?.entities?.[d.entities.smoke || '']?.device_id;
+        const assigned = h?.entities?.[d.availability]?.device_id;
+        if (assigned && (device || d.registry_id) && assigned !== (device || d.registry_id))
+            return 'missing';
+        return device && assigned ? 'ok' : 'unverified';
+    }
+    Rauchmelder.availabilityAssignment = availabilityAssignment;
     function reachability(h, d, c, now = Date.now()) {
         if (!h)
             return 'unknown';
         if (h.connected === false || h.connection?.connected === false)
             return 'offline';
         const smoke = Rauchmelder.get(h, d, 'smoke'), siren = Rauchmelder.get(h, d, 'siren_state');
+        if (smoke?.state === 'unavailable' || siren?.state === 'unavailable')
+            return 'offline';
+        if (availabilityAssignment(h, d) !== 'ok')
+            return 'unknown';
         const available = d.availability ? h.states[d.availability]?.state : undefined;
-        if (available === 'off' || available === 'unavailable' || smoke?.state === 'unavailable' || siren?.state === 'unavailable')
+        if (available === 'off' || available === 'unavailable')
             return 'offline';
         if (d.availability && available !== 'on')
             return 'unknown';
@@ -444,11 +458,12 @@ var Rauchmelder;
         unsupported: 'Das Gerät unterstützt diese Option nicht.',
         offline: 'Melder nicht erreichbar.',
         unknown: 'Gerätezustand unbekannt oder veraltet.',
-        smoke: 'Rauch erkannt. Die lokale Warnung hat Vorrang.',
+        smoke: 'Rauch erkannt. Der auslösende Melder lässt sich nur am Gerät stummschalten.',
         duplicate: 'Doppelte Geräte- oder Befehlszuordnung im Editor prüfen.',
         unverified: 'Gerätezuordnung im Home-Assistant-Register nicht eindeutig verifiziert.',
         active: 'Eine andere Sirenenmeldung ist aktiv.',
-        origin: 'Diese Warnsirene kann von einem Rauchereignis stammen.',
+        origin: 'Die Ursache der Sirenenmeldung ist unklar. Ein Stopp aus der Karte bleibt gesperrt.',
+        test_stop: 'Für den laufenden Geräteselbsttest ist kein Abbruch über die Alarm-Entität bestätigt.',
         busy: 'Ein Befehl wird bereits ausgeführt.',
         none: 'Kein Melder ausgewählt.',
         preview: 'Im visuellen Test sind echte Befehle gesperrt.',
@@ -459,7 +474,8 @@ var Rauchmelder;
         const age = now - Date.parse(report || '');
         return age >= 0 && age <= maxAge;
     }
-    function assessCommand(h, d, c, action, now = Date.now()) {
+    Rauchmelder.sirenEvent = (state) => state?.last_changed || state?.last_updated;
+    function assessCommand(h, d, c, action, now = Date.now(), manual) {
         if (!c.controls)
             return { reason: 'disabled' };
         if (!Rauchmelder.actions.includes(action))
@@ -472,7 +488,7 @@ var Rauchmelder;
             return { reason: 'smoke' };
         const field = action === 'self_test' ? 'self_test' : 'alarm';
         const required = ['smoke', 'siren_state', field];
-        if (d.entities.last_seen || action === 'stop')
+        if (d.entities.last_seen)
             required.push('last_seen');
         if (required.some(key => !d.entities[key] || !matchesField(h, d.entities[key], key))) {
             return { reason: 'missing' };
@@ -492,6 +508,9 @@ var Rauchmelder;
         if (!deviceId || required.some(key => !h.entities?.[d.entities[key]]?.device_id)) {
             return { reason: 'unverified' };
         }
+        const availability = availabilityAssignment(h, d);
+        if (availability !== 'ok')
+            return { reason: availability };
         const state = h.states[target];
         if (reachability(h, d, { ...c, max_age_minutes: 0 }, now) === 'offline' || state?.state === 'unavailable') {
             return { reason: 'offline' };
@@ -503,20 +522,24 @@ var Rauchmelder;
             return { reason: 'unsupported' };
         }
         if (action === 'stop') {
-            if (siren.state === 'clear')
+            if (siren.state === 'clear' || siren.state === 'silenced')
                 return { reason: 'resting' };
-            // The alarm selector is a requested mode, and neither it nor a local request proves
-            // that a reported fire or pre-alarm was initiated manually.
-            if (siren.state === 'fire' || siren.state === 'pre_alarm')
-                return { reason: 'origin' };
             if (siren.state === 'self_test')
-                return { reason: 'active' };
-            if (siren.state !== 'burglar')
+                return { reason: 'test_stop' };
+            if (!['burglar', 'fire', 'pre_alarm'].includes(siren.state))
                 return { reason: 'unknown' };
-            const maxAge = Math.min(c.max_age_minutes * 60000, 120000);
-            if (!maxAge || ![Rauchmelder.get(h, d, 'last_seen')?.state, siren.last_updated, smoke.last_reported || smoke.last_updated]
-                .every(report => fresh(report, now, maxAge)))
+            if (siren.state !== 'burglar' && (manual?.action !== siren.state ||
+                manual.deviceId !== deviceId || manual.report !== Rauchmelder.sirenEvent(siren) || manual.smokeReport !== Rauchmelder.sirenEvent(smoke))) {
+                return { reason: 'origin' };
+            }
+            // A sleeping detector may keep reporting the same smoke value for hours. A
+            // verified current connection, a known smoke state and a dated siren report
+            // are required without imposing three simultaneous fresh Zigbee updates.
+            const maxAge = (c.max_age_minutes || 1500) * 60000;
+            if (!fresh(siren.last_reported || siren.last_updated, now, maxAge) ||
+                reachability(h, d, { ...c, max_age_minutes: c.max_age_minutes || 1500 }, now) !== 'online') {
                 return { reason: 'unknown' };
+            }
         }
         else {
             if (action === siren.state || (action === 'self_test' && state.state === 'on'))
@@ -537,14 +560,18 @@ var Rauchmelder;
         return 'command' in result ? result.command : undefined;
     }
     Rauchmelder.command = command;
-    function supportedArmingModes(state) {
+    const alarmModes = [
+        { key: 'arm_away', label: 'Abwesend', feature: 2 },
+        { key: 'arm_home', label: 'Anwesend', feature: 1 },
+        { key: 'arm_night', label: 'Nachtmodus', feature: 4 }
+    ];
+    function supportedArmingOptions(state) {
         const mask = state?.attributes.supported_features;
         if (typeof mask !== 'number')
             return [];
-        return [[2, 'Abwesenheit'], [1, 'Anwesenheit'], [4, 'Nachtmodus']]
-            .filter(([feature]) => Boolean(mask & feature)).map(([, label]) => label);
+        return alarmModes.filter(mode => Boolean(mask & mode.feature));
     }
-    Rauchmelder.supportedArmingModes = supportedArmingModes;
+    Rauchmelder.supportedArmingOptions = supportedArmingOptions;
 })(Rauchmelder || (Rauchmelder = {}));
 
 "use strict";
@@ -740,6 +767,7 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .count { background:#22353e; padding:.22em .6em; border-radius:.55em; font-size:.76em }
 .control { display:inline-flex; align-items:center; justify-content:center; gap:.4em; padding:.53em .7em; font-size:.84em; min-height:2.5em }
 .control .icon,.add .icon { color:var(--cyan) }
+.control[aria-pressed=true] { border-color:var(--cyan) }
 .control:disabled { color:#9aaeb7; background:#112129 }
 .control:disabled .icon { color:#84aeb9 }
 .add-small { border-color:#37727c; color:var(--cyan); padding:.15em .65em; min-height:1.9em }
@@ -763,6 +791,8 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .alarm-report { padding-left:1em; border-left:1px solid #45616b }
 .alarm-status { color:var(--status); font-size:.92em }
 .alarm-actions,.single-actions { display:flex; align-items:center; gap:.48em; flex-wrap:wrap }
+.group-targets { flex-basis:100% }
+.native-alarm { flex:1 0 100%; min-width:0 }
 .alarm-tools { display:flex; align-items:center; gap:.5em; flex-wrap:wrap; margin-left:auto }
 .alarm-actions { flex:1 0 100% }
 .alarm-actions,.single-actions { align-items:start }
@@ -865,7 +895,8 @@ var Rauchmelder;
     [role=option],.empty { padding:8px; overflow-wrap:anywhere; }
     [role=option] { cursor:pointer }
     [role=option][aria-disabled=true] { cursor:not-allowed; color:var(--secondary-text-color,#526670) }
-    .visual-test { min-width:0 }
+    .visual-test,.preview-frame { min-width:0 }
+    .preview-frame.expanded { max-height:90dvh; overflow:auto; }
     .preview-warning { position:sticky; top:0; z-index:2; padding:8px; border-radius:5px; color:#ffe680; background:#332913; }
     [role=option][aria-selected=true],[role=option]:hover { background:var(--secondary-background-color,#e3eaf0) }
     .position-preview { position:relative; width:100%; min-width:0; background:#122333; border-radius:8px; overflow:hidden; }
@@ -892,6 +923,9 @@ var Rauchmelder;
         registry = new Rauchmelder.EntityRegistryView();
         previewStates = new Map();
         previewActive = false;
+        previewPanel = '';
+        previewExpanded = false;
+        previewWindow;
         mobile = false;
         advanced = new Set();
         open = new Map([['devices', true]]);
@@ -919,7 +953,10 @@ var Rauchmelder;
         connectedCallback() { this.loadRegistry(); this.draw(); }
         disconnectedCallback() {
             this.registry.reset();
+            this.closePreviewWindow();
             this.previewActive = false;
+            this.previewPanel = '';
+            this.previewExpanded = false;
             this.previewStates.clear();
         }
         loadRegistry() {
@@ -1230,7 +1267,21 @@ var Rauchmelder;
             const availability = device.availability || '';
             grid.append(this.picker('Verfügbarkeit (optional, Ein = erreichbar)', 'availability', availability, availability, () => Object.keys(this.ha?.states || {}).filter(id => Rauchmelder.entityId(id, 'binary_sensor') &&
                 (!scope.deviceId || this.advanced.has(device.id) || this.source?.entities?.[id]?.device_id === scope.deviceId))
-                .map(id => this.entityChoice(id)), value => { device.availability = value || undefined; this.save(); }));
+                .map(id => {
+                const choice = this.entityChoice(id);
+                return Rauchmelder.availabilityAssignment(this.source, { ...device, availability: id }) === 'missing'
+                    ? { ...choice, name: choice.name + ' (anderes Gerät)', disabled: true } : choice;
+            }), value => {
+                if (value && Rauchmelder.availabilityAssignment(this.source, { ...device, availability: value }) === 'missing')
+                    return;
+                device.availability = value || undefined;
+                this.save();
+            }));
+            const availabilityCheck = Rauchmelder.availabilityAssignment(h, device);
+            if (availabilityCheck !== 'ok')
+                grid.append(Rauchmelder.el('small', 'hint', availabilityCheck === 'missing'
+                    ? 'Verfügbarkeitsentität gehört zu einem anderen Gerät.'
+                    : 'Verfügbarkeitsentität und Rauchmelder sind im Register noch nicht gemeinsam bestätigt.'));
             mappings.append(count, all, grid);
             details.append(Rauchmelder.el('summary', '', 'Entitätszuordnungen (' + assigned + '/15)'), mappings);
             node.append(details, actions);
@@ -1392,6 +1443,64 @@ var Rauchmelder;
                 this.save();
             }));
         }
+        makePreview() {
+            const preview = document.createElement('rauchmelder-card');
+            preview.setConfig({ ...this.c, controls: false, panel_controls: false, show_alarm_panel: false, alarm_panel: undefined });
+            preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id, this.previewStates.get(device.id) ?? 'ok'])), this.previewPanel || undefined);
+            return preview;
+        }
+        closePreviewWindow() {
+            this.previewWindow?.close();
+            this.previewWindow = undefined;
+        }
+        renderPreviewWindow() {
+            const target = this.previewWindow;
+            if (!target || target.closed)
+                return;
+            // The separate view is created locally so the live dashboard stays in its own window.
+            let doc;
+            try {
+                if (target.location.href !== 'about:blank') {
+                    this.previewWindow = undefined;
+                    return;
+                }
+                doc = target.document;
+            }
+            catch {
+                this.previewWindow = undefined;
+                return;
+            }
+            doc.title = 'Visueller Statustest';
+            doc.documentElement.lang = 'de';
+            doc.body.style.cssText = 'margin:0;padding:8px;background:#030d14;color:#f1f7fa;color-scheme:dark';
+            if (!doc.querySelector('meta[name=viewport]')) {
+                const viewport = doc.createElement('meta');
+                viewport.name = 'viewport';
+                viewport.content = 'width=device-width, initial-scale=1';
+                doc.head.append(viewport);
+            }
+            const preview = this.makePreview();
+            const close = doc.createElement('button');
+            close.textContent = 'Vorschaufenster schließen';
+            close.style.marginBlockEnd = '8px';
+            close.addEventListener('click', () => this.closePreviewWindow());
+            doc.body.replaceChildren(close, preview);
+        }
+        openPreviewWindow() {
+            if (this.previewWindow && !this.previewWindow.closed) {
+                this.previewWindow.focus();
+                return;
+            }
+            this.previewWindow = window.open('about:blank', '_blank', 'popup,width=1280,height=900') ?? undefined;
+            if (this.previewWindow) {
+                this.previewWindow.opener = null;
+                this.renderPreviewWindow();
+            }
+            else {
+                this.previewExpanded = true;
+                this.draw();
+            }
+        }
         visualTest() {
             const area = Rauchmelder.el('div', 'section-body visual-test');
             if (!this.previewActive) {
@@ -1403,7 +1512,7 @@ var Rauchmelder;
                 return area;
             }
             const banner = Rauchmelder.el('strong', 'preview-warning', 'VISUELLER TEST – KEIN ECHTER ALARM');
-            const options = ['ok', 'pre', 'smoke', 'burglar', 'test', 'battery', 'offline', 'unknown'];
+            const options = ['ok', 'pre', 'smoke', 'fire', 'burglar', 'test', 'battery', 'offline', 'unknown'];
             const group = this.select('Zustand auf alle anwenden', 'preview-all', '', [
                 { key: '', name: 'Zustand auswählen' }, ...options.map(state => ({ key: state, name: Rauchmelder.previewLabel(state) }))
             ], value => {
@@ -1420,17 +1529,32 @@ var Rauchmelder;
                     this.draw();
                 }));
             }
-            const preview = document.createElement('rauchmelder-card');
-            preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id, this.previewStates.get(device.id) ?? 'ok'])));
-            preview.setConfig({ ...this.c, controls: false, panel_controls: false, show_alarm_panel: false, alarm_panel: undefined });
+            const panel = this.select('Alarmanlage simulieren', 'preview-panel', this.previewPanel, [
+                { key: '', name: 'Ausgeblendet' },
+                ...['disarmed', 'armed_away', 'armed_home', 'armed_night', 'pending', 'arming', 'triggered', 'unavailable', 'unknown']
+                    .map(state => ({ key: state, name: Rauchmelder.panelNames[state] }))
+            ], state => { this.previewPanel = state; this.draw(); });
             const tools = Rauchmelder.el('div', 'tools');
-            tools.append(this.action('reset-preview', 'Testzustände zurücksetzen', () => { this.previewStates.clear(); this.draw(); }), this.action('stop-preview', 'Visuellen Test beenden', () => {
+            tools.append(this.action('expand-preview', 'Große Vorschau öffnen', () => this.openPreviewWindow()), this.action('reset-preview', 'Testzustände zurücksetzen', () => {
                 this.previewStates.clear();
+                this.previewPanel = '';
+                this.draw();
+            }), this.action('stop-preview', 'Visuellen Test beenden', () => {
+                this.previewStates.clear();
+                this.previewPanel = '';
                 this.previewActive = false;
+                this.previewExpanded = false;
+                this.closePreviewWindow();
                 this.draw();
                 this.root.querySelector('[data-action=start-preview]')?.focus();
             }));
-            area.append(banner, group, selectors, tools, preview);
+            const frame = Rauchmelder.el('div', this.previewExpanded ? 'preview-frame expanded' : 'preview-frame');
+            const preview = this.makePreview();
+            frame.append(preview);
+            if (this.previewExpanded)
+                tools.append(Rauchmelder.el('small', 'hint', 'Separates Fenster blockiert. Die Vorschau ist im Editor vergrößert.'));
+            area.append(banner, group, selectors, panel, tools, frame);
+            this.renderPreviewWindow();
             return area;
         }
         draw() {
@@ -1481,7 +1605,7 @@ var Rauchmelder;
     const actionIcons = {
         pre_alarm: 'warning', fire: 'bell', burglar: 'volume', self_test: 'pulse', stop: 'stop'
     };
-    const panelNames = {
+    Rauchmelder.panelNames = {
         disarmed: 'Unscharf', armed_away: 'Scharf bei Abwesenheit', armed_home: 'Scharf bei Anwesenheit',
         armed_night: 'Nachtmodus', armed_vacation: 'Urlaubsmodus', armed_custom_bypass: 'Teilscharf',
         pending: 'Auslöseverzögerung', arming: 'Scharfschaltverzögerung', disarming: 'Wird unscharf geschaltet',
@@ -1492,10 +1616,14 @@ var Rauchmelder;
         _h;
         registry = new Rauchmelder.EntityRegistryView();
         preview;
+        previewPanel;
+        connectionEpoch = 0;
+        disconnected = false;
         requests = new Map();
         root = this.attachShadow({ mode: 'open' });
         selected;
         group = new Set();
+        groupMode = 'all';
         live = [];
         dialogs = Rauchmelder.el('div');
         timer;
@@ -1513,6 +1641,7 @@ var Rauchmelder;
             this.c = Rauchmelder.normalize(raw);
             this.requests.clear();
             this.selected = this.c.devices.find(d => d.id === previous) ?? this.c.devices[0];
+            this.groupMode = 'all';
             this.group = new Set(this.c.devices.filter(d => d.group_enabled !== false).map(d => d.id));
             this.ids = [...new Set(this.c.devices.flatMap(d => Object.values(d.entities).concat(d.availability || []))
                     .concat(this.c.alarm_panel || []))];
@@ -1520,8 +1649,9 @@ var Rauchmelder;
             if (this.isConnected)
                 this.loadRegistry();
         }
-        setVisualPreview(states) {
+        setVisualPreview(states, panel) {
             this.preview = new Map(states);
+            this.previewPanel = panel && Object.hasOwn(Rauchmelder.panelNames, panel) ? panel : undefined;
             this._h = undefined;
             this.registry.reset();
             this.requests.clear();
@@ -1530,6 +1660,12 @@ var Rauchmelder;
         set hass(h) {
             if (this.preview)
                 return;
+            const disconnected = h.connected === false || h.connection?.connected === false;
+            if (this._h && (this._h.connection !== h.connection || this.disconnected !== disconnected)) {
+                this.connectionEpoch++;
+                this.requests.clear();
+            }
+            this.disconnected = disconnected;
             this._h = h;
             if (this.isConnected) {
                 this.loadRegistry();
@@ -1552,6 +1688,7 @@ var Rauchmelder;
         disconnectedCallback() {
             clearInterval(this.timer);
             this.timer = undefined;
+            this.connectionEpoch++;
             this.registry.reset();
             this.requests.clear();
         }
@@ -1561,7 +1698,7 @@ var Rauchmelder;
                 const state = hass?.states[id];
                 const entry = hass?.entities?.[id];
                 const attributes = state?.attributes;
-                return [state?.state, state?.last_updated, state?.last_reported, attributes?.unit_of_measurement,
+                return [state?.state, state?.last_updated, state?.last_reported, state?.last_changed, attributes?.unit_of_measurement,
                     attributes?.options, attributes?.device_class, attributes?.supported_features, entry?.device_id, entry?.device_class,
                     entry?.original_device_class, entry?.translation_key, entry?.original_name, entry?.unique_id];
             });
@@ -1569,6 +1706,7 @@ var Rauchmelder;
             if (!force && fingerprint === this.fingerprint)
                 return;
             this.fingerprint = fingerprint;
+            this.observeRequests(hass);
             this.totals = Rauchmelder.summary(hass, this.c, Date.now(), this.preview);
             for (const update of this.live)
                 update();
@@ -1583,30 +1721,63 @@ var Rauchmelder;
             return node;
         }
         value(d, f) { return Rauchmelder.display(Rauchmelder.get(this._h, d, f), f); }
-        state(d) { return this.preview ? this.preview.get(d.id) ?? 'unknown' : Rauchmelder.status(this._h, d, this.c); }
+        state(d) { return this.preview ? this.preview.get(d.id) ?? 'unknown' : Rauchmelder.status(this.source, d, this.c); }
         reachable(d) {
             const state = this.state(d);
             if (this.preview)
                 return state === 'offline' || state === 'unknown' ? state : 'online';
-            return Rauchmelder.reachability(this._h, d, this.c);
+            return Rauchmelder.reachability(this.source, d, this.c);
         }
         more(id) { if (!this.preview)
             Rauchmelder.more(this, id); }
+        observeRequests(hass) {
+            for (const device of this.c.devices) {
+                const request = this.requests.get(device.id);
+                if (!request)
+                    continue;
+                const siren = Rauchmelder.get(hass, device, 'siren_state');
+                const smoke = Rauchmelder.get(hass, device, 'smoke');
+                const report = Rauchmelder.sirenEvent(siren);
+                const age = Date.parse(report || '') - request.started;
+                const expected = request.action === 'stop' ? 'clear' : request.action;
+                const matches = siren?.state === expected || (request.action === 'stop' && siren?.state === 'silenced');
+                if (request.sent && matches && report !== request.reportedBefore && age >= 0 && age <= 120000) {
+                    request.matched = true;
+                }
+                if (request.action !== 'pre_alarm' && request.action !== 'fire')
+                    continue;
+                if (smoke?.state !== 'off' || Rauchmelder.sirenEvent(smoke) !== request.smokeReport ||
+                    this.registeredDevice(device, hass) !== request.deviceId ||
+                    Rauchmelder.reachability(hass, device, this.c) !== 'online' ||
+                    (request.manual && (!matches || report !== request.manual.report)) ||
+                    (!matches && report !== request.reportedBefore)) {
+                    request.originLost = true;
+                    request.manual = undefined;
+                }
+                if (!request.originLost && request.matched && matches && report && request.smokeReport && request.deviceId) {
+                    request.manual = { action: request.action, report, smokeReport: request.smokeReport, deviceId: request.deviceId };
+                }
+            }
+        }
         requestText(device) {
             const request = this.requests.get(device.id);
             if (!request)
                 return '';
-            const state = Rauchmelder.get(this._h, device, 'siren_state');
-            const report = state?.last_updated;
-            const expected = request.action === 'stop' ? 'clear' : request.action;
             const label = actionText[request.action];
-            const delay = Date.parse(report || '') - request.started;
-            if (state?.state === expected && report !== request.reportedBefore && delay >= 0 && delay <= 120000) {
-                request.matched = true;
-            }
+            if (!request.sent)
+                return label + ' · Übermittlung läuft';
             if (request.matched)
-                return label + ' · passende Sirenenmeldung erhalten';
+                return label + ' · passender Zustand von Home Assistant gemeldet';
             return label + ' · übermittelt, Gerätezustand unbestätigt';
+        }
+        sirenText(device) {
+            if (!this.preview)
+                return this.value(device, 'siren_state');
+            const labels = {
+                ok: 'Ruhe', battery: 'Ruhe', pre: 'Voralarm', fire: 'Feueralarmsirene', smoke: 'Feueralarmsirene',
+                burglar: 'Einbruchalarm', test: 'Selbsttest', offline: 'Nicht erreichbar', unknown: 'Unbekannt'
+            };
+            return labels[this.state(device)] + ' (simuliert)';
         }
         choose(d) { this.selected = d; this.refresh(true); }
         modal(title) {
@@ -1799,7 +1970,7 @@ var Rauchmelder;
             const report = Rauchmelder.el('div', 'detail-state');
             report.append(this.badge(source), this.connection(source));
             const siren = Rauchmelder.button('', () => this.more(source().entities.siren_state), 'siren-state');
-            siren.append(this.text('span', '', () => 'Sirene · ' + this.value(source(), 'siren_state')));
+            siren.append(this.text('span', '', () => 'Sirene · ' + this.sirenText(source())));
             this.live.push(() => { siren.disabled = Boolean(this.preview) || !source().entities.siren_state; });
             this.live.push(() => Rauchmelder.colored(box, this.state(source())));
             data.append(title, report, siren, this.text('small', 'request-note', () => this.requestText(source())));
@@ -1854,25 +2025,41 @@ var Rauchmelder;
             section.append(head, duplicates, tiles);
             return section;
         }
+        decision(device, action) {
+            return Rauchmelder.assessCommand(this.source, device, this.c, action, Date.now(), this.requests.get(device.id)?.manual);
+        }
+        registeredDevice(device, hass = this.source) {
+            return hass?.entities?.[device.entities.smoke || '']?.device_id || undefined;
+        }
+        targetLabel(device) {
+            return this.c.devices.some(other => other.id !== device.id && other.name === device.name)
+                ? device.name + ' (' + (device.entities.smoke || device.id) + ')' : device.name;
+        }
         plan(targets, action) {
-            return targets.map(device => ({ device, decision: Rauchmelder.assessCommand(this.source, device, this.c, action) }));
+            return targets.map(device => ({
+                device, label: this.targetLabel(device), decision: this.decision(device, action),
+                deviceId: this.registeredDevice(device)
+            }));
         }
         async act(targets, action) {
             if (this.preview || this.busy || !targets.length)
                 return;
             const config = this.c;
+            const epoch = this.connectionEpoch;
             const plan = this.plan(targets, action);
             const eligible = plan.filter(({ decision }) => 'command' in decision);
             if (!eligible.length)
                 return;
-            const skipped = plan.flatMap(({ device, decision }) => 'reason' in decision
-                ? [device.name + ' · ' + Rauchmelder.commandReasons[decision.reason]] : []);
+            const skipped = plan.flatMap(({ label, decision }) => 'reason' in decision
+                ? [label + ' · ' + Rauchmelder.commandReasons[decision.reason]] : []);
             const confirmation = [actionText[action] + '?'];
             if (action !== 'stop')
                 confirmation.push('Die Sirene kann laut ertönen.');
+            if (action === 'stop')
+                confirmation.push('Der Stopp betrifft die Sirene. Die Rauchmeldung bleibt maßgeblich.');
             if (action === 'fire')
                 confirmation.push('Manueller Test der Feueralarmsirene.');
-            confirmation.push('Ansteuern: ' + eligible.map(({ device }) => device.name).join(', '));
+            confirmation.push('Ansteuern: ' + eligible.map(({ label }) => label).join(', '));
             if (skipped.length)
                 confirmation.push('Überspringen:\n' + skipped.join('\n'));
             if (!window.confirm(confirmation.join('\n\n')))
@@ -1883,27 +2070,37 @@ var Rauchmelder;
             const sent = [];
             const failed = [];
             try {
-                for (const { device } of eligible) {
-                    if (!this.isConnected || this.c !== config) {
-                        skipped.push(device.name + ' · Kartenkonfiguration geändert oder Karte geschlossen.');
+                for (const { device, deviceId, label } of eligible) {
+                    if (!this.isConnected || this.c !== config || this.connectionEpoch !== epoch) {
+                        skipped.push(label + ' · Karte, Verbindung oder Konfiguration geändert.');
+                        continue;
+                    }
+                    if (this.registeredDevice(device) !== deviceId) {
+                        skipped.push(label + ' · Gerätezuordnung seit der Bestätigung geändert.');
                         continue;
                     }
                     const hass = this._h;
-                    const decision = Rauchmelder.assessCommand(this.source, device, config, action);
+                    const decision = this.decision(device, action);
                     if ('reason' in decision || !hass) {
-                        skipped.push(device.name + ' · ' + Rauchmelder.commandReasons['reason' in decision ? decision.reason : 'unknown']);
+                        skipped.push(label + ' · ' + Rauchmelder.commandReasons['reason' in decision ? decision.reason : 'unknown']);
                         continue;
                     }
                     const { domain, service, data } = decision.command;
-                    const request = { action, started: Date.now(), reportedBefore: Rauchmelder.get(hass, device, 'siren_state')?.last_updated };
+                    const request = {
+                        action, started: Date.now(), sent: false, deviceId,
+                        reportedBefore: Rauchmelder.sirenEvent(Rauchmelder.get(hass, device, 'siren_state')),
+                        smokeReport: Rauchmelder.sirenEvent(Rauchmelder.get(hass, device, 'smoke'))
+                    };
+                    this.requests.set(device.id, request);
                     try {
                         await hass.callService(domain, service, data);
-                        if (this.c === config && this.isConnected)
-                            this.requests.set(device.id, request);
-                        sent.push(device.name);
+                        request.sent = true;
+                        sent.push(label);
                     }
                     catch {
-                        failed.push(device.name);
+                        if (this.requests.get(device.id) === request)
+                            this.requests.delete(device.id);
+                        failed.push(label);
                     }
                 }
             }
@@ -1982,7 +2179,7 @@ var Rauchmelder;
             alarm.append(title, report);
             if (this.preview)
                 return alarm;
-            const selection = this.modal('Melder für Sammelbefehle');
+            const selection = this.modal('Melder frei auswählen');
             const group = Rauchmelder.el('fieldset', 'group-devices');
             group.append(Rauchmelder.el('legend', '', 'Teilnehmende Rauchmelder'));
             for (const device of this.c.devices) {
@@ -1998,10 +2195,14 @@ var Rauchmelder;
                     this.refresh(true);
                 });
                 const label = Rauchmelder.el('label');
-                label.append(checkbox, document.createTextNode(device.name + (checkbox.disabled ? ' · im Editor ausgeschlossen' : '')));
+                label.append(checkbox, document.createTextNode(this.targetLabel(device) + (checkbox.disabled ? ' · im Editor ausgeschlossen' : '')));
                 group.append(label);
             }
-            selection.append(group);
+            selection.append(group, Rauchmelder.button('Auswahl verwenden', () => {
+                this.groupMode = 'selection';
+                selection.close();
+                this.refresh(true);
+            }, 'control use-selection'));
             const single = this.modal('Sirenensteuerung für einzelnen Melder');
             single.append(this.text('h3', '', () => this.selected?.name || 'Kein Melder ausgewählt'));
             const singleActions = Rauchmelder.el('div', 'single-actions');
@@ -2013,10 +2214,20 @@ var Rauchmelder;
             single.append(singleActions, this.text('p', 'message', () => this.message));
             const controls = Rauchmelder.el('div', 'alarm-actions');
             const groupHeading = Rauchmelder.el('div', 'alarm-tools');
-            const select = Rauchmelder.button('Teilnehmende Melder', () => selection.showModal(), 'control group-open');
-            const singleButton = Rauchmelder.button('Ausgewählten Melder steuern', () => single.showModal(), 'control single-open');
-            groupHeading.append(Rauchmelder.el('strong', '', 'Gemeinsame Befehle'), select, singleButton);
-            const targets = () => this.c.devices.filter(device => this.group.has(device.id));
+            const select = Rauchmelder.button('Melder frei auswählen', () => selection.showModal(), 'control group-open');
+            const all = Rauchmelder.button('Alle freigegebenen Melder', () => { this.groupMode = 'all'; this.refresh(true); }, 'control all-open');
+            const singleButton = Rauchmelder.button('Einzelner Rauchmelder', () => single.showModal(), 'control single-open');
+            this.live.push(() => {
+                select.setAttribute('aria-pressed', String(this.groupMode === 'selection'));
+                all.setAttribute('aria-pressed', String(this.groupMode === 'all'));
+            });
+            const targets = () => this.c.devices.filter(device => device.group_enabled !== false &&
+                (this.groupMode === 'all' || this.group.has(device.id)));
+            const targetNames = this.text('small', 'group-targets', () => {
+                const names = targets().map(device => this.targetLabel(device)).join(', ');
+                return (this.groupMode === 'all' ? 'Alle freigegebenen Melder' : 'Freie Auswahl') + ' · ' + (names || 'Kein Melder ausgewählt');
+            });
+            groupHeading.append(singleButton, select, all, targetNames);
             for (const action of Rauchmelder.actions)
                 controls.append(this.actionButton(targets, action));
             if (!this.c.controls) {
@@ -2028,30 +2239,110 @@ var Rauchmelder;
         }
         alarmPanel() {
             const id = this.c.alarm_panel;
-            if (!id || !this.c.show_alarm_panel || this.preview)
+            if (this.preview ? !this.previewPanel : !id || !this.c.show_alarm_panel)
                 return;
             const panel = Rauchmelder.el('section', 'panel alarm-panel');
-            const state = () => this._h?.states[id];
+            const state = () => id ? this._h?.states[id] : undefined;
+            const panelState = () => this.preview ? this.previewPanel : state()?.state;
             const label = this.text('strong', 'alarm-status', () => {
-                const value = state()?.state;
-                return value && Object.hasOwn(panelNames, value) ? panelNames[value] : 'Status unbekannt';
+                const value = panelState();
+                const name = value && Object.hasOwn(Rauchmelder.panelNames, value) ? Rauchmelder.panelNames[value] : 'Status unbekannt';
+                return this.preview ? name + ' (simuliert)' : name;
             });
             this.live.push(() => {
-                const value = state()?.state;
+                const value = panelState();
                 Rauchmelder.colored(label, value === 'triggered' ? 'burglar' : value === 'pending' || value === 'arming' ? 'pre'
-                    : value === 'unavailable' ? 'offline' : value && value !== 'unknown' && Object.hasOwn(panelNames, value) ? 'ok' : 'unknown');
+                    : value === 'unavailable' ? 'offline' : value && value !== 'unknown' && Object.hasOwn(Rauchmelder.panelNames, value) ? 'ok' : 'unknown');
             });
-            const modes = this.text('small', 'request-note', () => {
-                const available = Rauchmelder.supportedArmingModes(state());
-                return available.length ? 'Scharfschaltmodi · ' + available.join(', ') : '';
-            });
-            panel.append(Rauchmelder.el('h2', '', 'Alarmanlage'), label, modes);
-            if (this.c.panel_controls) {
-                const open = Rauchmelder.button('In Home Assistant bedienen', () => this.more(id), 'control');
-                this.live.push(() => { open.disabled = !Rauchmelder.known(state()); });
-                panel.append(open);
-            }
+            panel.append(Rauchmelder.el('h2', '', 'Alarmanlage'), label);
+            if (!this.preview && id && this.c.panel_controls)
+                this.addNativeAlarmControls(panel, id, state);
             return panel;
+        }
+        addNativeAlarmControls(panel, id, state) {
+            const container = Rauchmelder.el('div', 'native-alarm');
+            const modes = () => Rauchmelder.supportedArmingOptions(state());
+            panel.append(this.text('small', 'request-note', () => {
+                const current = state();
+                if (!Rauchmelder.known(current))
+                    return 'Bedienung bei unbekanntem Anlagenzustand gesperrt.';
+                if (current.state !== 'disarmed')
+                    return 'Bedienoption · Unscharf';
+                const available = modes().map(mode => mode.label);
+                return available.length ? 'Bedienoptionen · ' + available.join(', ') : '';
+            }));
+            let native;
+            let configured = '';
+            let pending = false;
+            let expanded = false;
+            container.hidden = true;
+            const sync = () => {
+                if (!native || !this._h)
+                    return;
+                const states = modes().map(mode => mode.key);
+                const key = states.join(',');
+                if (key !== configured) {
+                    native.setConfig({ type: 'alarm-panel', entity: id, states });
+                    configured = key;
+                }
+                native.hass = this._h;
+                container.hidden = !expanded || !Rauchmelder.known(state());
+            };
+            const open = Rauchmelder.button('In Home Assistant bedienen', async () => {
+                if (pending || this.preview || !Rauchmelder.known(state()))
+                    return;
+                if (native) {
+                    expanded = !expanded;
+                    sync();
+                    return;
+                }
+                const config = this.c;
+                const helpers = window.loadCardHelpers;
+                if (!helpers) {
+                    this.more(id);
+                    return;
+                }
+                pending = true;
+                try {
+                    const loader = await helpers.call(window);
+                    if (!this.isConnected || this.c !== config || !Rauchmelder.known(state()))
+                        return;
+                    const states = modes().map(mode => mode.key);
+                    const element = loader.createCardElement({ type: 'alarm-panel', entity: id, states });
+                    if (element.localName === 'hui-alarm-panel-card' && !customElements.get(element.localName)) {
+                        let timeout;
+                        try {
+                            await Promise.race([
+                                customElements.whenDefined(element.localName),
+                                new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('HA card unavailable')), 5000); })
+                            ]);
+                        }
+                        finally {
+                            clearTimeout(timeout);
+                        }
+                    }
+                    if (!this.isConnected || this.c !== config || !Rauchmelder.known(state()))
+                        return;
+                    if (element.localName === 'hui-error-card' || typeof element.setConfig !== 'function') {
+                        throw new Error('HA alarm control unavailable');
+                    }
+                    native = element;
+                    configured = states.join(',');
+                    expanded = true;
+                    sync();
+                    container.replaceChildren(native);
+                }
+                catch {
+                    if (this.isConnected && this.c === config)
+                        this.more(id);
+                }
+                finally {
+                    pending = false;
+                }
+            }, 'control');
+            this.live.push(() => { open.disabled = !Rauchmelder.known(state()); if (native)
+                sync(); });
+            panel.append(open, container);
         }
         build() {
             this.live = [];

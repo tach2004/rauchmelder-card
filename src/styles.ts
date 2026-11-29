@@ -105,6 +105,7 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .count { background:#22353e; padding:.22em .6em; border-radius:.55em; font-size:.76em }
 .control { display:inline-flex; align-items:center; justify-content:center; gap:.4em; padding:.53em .7em; font-size:.84em; min-height:2.5em }
 .control .icon,.add .icon { color:var(--cyan) }
+.control[aria-pressed=true] { border-color:var(--cyan) }
 .control:disabled { color:#9aaeb7; background:#112129 }
 .control:disabled .icon { color:#84aeb9 }
 .add-small { border-color:#37727c; color:var(--cyan); padding:.15em .65em; min-height:1.9em }
@@ -128,6 +129,8 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .alarm-report { padding-left:1em; border-left:1px solid #45616b }
 .alarm-status { color:var(--status); font-size:.92em }
 .alarm-actions,.single-actions { display:flex; align-items:center; gap:.48em; flex-wrap:wrap }
+.group-targets { flex-basis:100% }
+.native-alarm { flex:1 0 100%; min-width:0 }
 .alarm-tools { display:flex; align-items:center; gap:.5em; flex-wrap:wrap; margin-left:auto }
 .alarm-actions { flex:1 0 100% }
 .alarm-actions,.single-actions { align-items:start }

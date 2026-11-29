@@ -10,6 +10,9 @@ namespace Rauchmelder {
     private registry = new EntityRegistryView();
     private previewStates = new Map<string, Status>();
     private previewActive = false;
+    private previewPanel = '';
+    private previewExpanded = false;
+    private previewWindow?: Window;
     private mobile = false;
     private advanced = new Set<string>();
     private open = new Map<string, boolean>([['devices', true]]);
@@ -37,7 +40,10 @@ namespace Rauchmelder {
     connectedCallback() { this.loadRegistry(); this.draw(); }
     disconnectedCallback() {
       this.registry.reset();
+      this.closePreviewWindow();
       this.previewActive = false;
+      this.previewPanel = '';
+      this.previewExpanded = false;
       this.previewStates.clear();
     }
 
@@ -307,8 +313,20 @@ namespace Rauchmelder {
       grid.append(this.picker('Verfügbarkeit (optional, Ein = erreichbar)','availability',availability,availability,
         () => Object.keys(this.ha?.states || {}).filter(id => entityId(id,'binary_sensor') &&
           (!scope.deviceId || this.advanced.has(device.id) || this.source?.entities?.[id]?.device_id === scope.deviceId))
-          .map(id => this.entityChoice(id)),
-        value => { device.availability = value || undefined; this.save(); }));
+          .map(id => {
+            const choice = this.entityChoice(id);
+            return availabilityAssignment(this.source,{...device,availability:id}) === 'missing'
+              ? {...choice,name:choice.name + ' (anderes Gerät)',disabled:true} : choice;
+          }),
+        value => {
+          if (value && availabilityAssignment(this.source,{...device,availability:value}) === 'missing') return;
+          device.availability = value || undefined;
+          this.save();
+        }));
+      const availabilityCheck = availabilityAssignment(h,device);
+      if (availabilityCheck !== 'ok') grid.append(el('small','hint', availabilityCheck === 'missing'
+        ? 'Verfügbarkeitsentität gehört zu einem anderen Gerät.'
+        : 'Verfügbarkeitsentität und Rauchmelder sind im Register noch nicht gemeinsam bestätigt.'));
       mappings.append(count,all,grid);
       details.append(el('summary','','Entitätszuordnungen (' + assigned + '/15)'),mappings);
       node.append(details,actions);
@@ -453,6 +471,63 @@ namespace Rauchmelder {
         }));
     }
 
+    private makePreview() {
+      const preview = document.createElement('rauchmelder-card') as Card;
+      preview.setConfig({...this.c,controls:false,panel_controls:false,show_alarm_panel:false,alarm_panel:undefined});
+      preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id,this.previewStates.get(device.id) ?? 'ok'])),
+        this.previewPanel || undefined);
+      return preview;
+    }
+
+    private closePreviewWindow() {
+      this.previewWindow?.close();
+      this.previewWindow = undefined;
+    }
+
+    private renderPreviewWindow() {
+      const target = this.previewWindow;
+      if (!target || target.closed) return;
+      // The separate view is created locally so the live dashboard stays in its own window.
+      let doc: Document;
+      try {
+        if (target.location.href !== 'about:blank') { this.previewWindow = undefined; return; }
+        doc = target.document;
+      } catch {
+        this.previewWindow = undefined;
+        return;
+      }
+      doc.title = 'Visueller Statustest';
+      doc.documentElement.lang = 'de';
+      doc.body.style.cssText = 'margin:0;padding:8px;background:#030d14;color:#f1f7fa;color-scheme:dark';
+      if (!doc.querySelector('meta[name=viewport]')) {
+        const viewport = doc.createElement('meta');
+        viewport.name = 'viewport';
+        viewport.content = 'width=device-width, initial-scale=1';
+        doc.head.append(viewport);
+      }
+      const preview = this.makePreview();
+      const close = doc.createElement('button');
+      close.textContent = 'Vorschaufenster schließen';
+      close.style.marginBlockEnd = '8px';
+      close.addEventListener('click',() => this.closePreviewWindow());
+      doc.body.replaceChildren(close,preview);
+    }
+
+    private openPreviewWindow() {
+      if (this.previewWindow && !this.previewWindow.closed) {
+        this.previewWindow.focus();
+        return;
+      }
+      this.previewWindow = window.open('about:blank','_blank','popup,width=1280,height=900') ?? undefined;
+      if (this.previewWindow) {
+        this.previewWindow.opener = null;
+        this.renderPreviewWindow();
+      } else {
+        this.previewExpanded = true;
+        this.draw();
+      }
+    }
+
     private visualTest() {
       const area = el('div','section-body visual-test');
       if (!this.previewActive) {
@@ -466,7 +541,7 @@ namespace Rauchmelder {
       }
 
       const banner = el('strong','preview-warning','VISUELLER TEST – KEIN ECHTER ALARM');
-      const options: Status[] = ['ok','pre','smoke','burglar','test','battery','offline','unknown'];
+      const options: Status[] = ['ok','pre','smoke','fire','burglar','test','battery','offline','unknown'];
       const group = this.select('Zustand auf alle anwenden','preview-all','',[
         {key:'',name:'Zustand auswählen'}, ...options.map(state=>({key:state,name:previewLabel(state)}))
       ], value => {
@@ -482,20 +557,35 @@ namespace Rauchmelder {
             this.draw();
           }));
       }
-      const preview = document.createElement('rauchmelder-card') as Card;
-      preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id,this.previewStates.get(device.id) ?? 'ok'])));
-      preview.setConfig({...this.c,controls:false,panel_controls:false,show_alarm_panel:false,alarm_panel:undefined});
+      const panel = this.select('Alarmanlage simulieren','preview-panel',this.previewPanel,[
+        {key:'',name:'Ausgeblendet'},
+        ...['disarmed','armed_away','armed_home','armed_night','pending','arming','triggered','unavailable','unknown']
+          .map(state=>({key:state,name:panelNames[state]}))
+      ], state => { this.previewPanel = state; this.draw(); });
       const tools = el('div','tools');
       tools.append(
-        this.action('reset-preview','Testzustände zurücksetzen', () => { this.previewStates.clear(); this.draw(); }),
+        this.action('expand-preview','Große Vorschau öffnen', () => this.openPreviewWindow()),
+        this.action('reset-preview','Testzustände zurücksetzen', () => {
+          this.previewStates.clear();
+          this.previewPanel = '';
+          this.draw();
+        }),
         this.action('stop-preview','Visuellen Test beenden', () => {
           this.previewStates.clear();
+          this.previewPanel = '';
           this.previewActive = false;
+          this.previewExpanded = false;
+          this.closePreviewWindow();
           this.draw();
           this.root.querySelector<HTMLElement>('[data-action=start-preview]')?.focus();
         })
       );
-      area.append(banner,group,selectors,tools,preview);
+      const frame = el('div',this.previewExpanded ? 'preview-frame expanded' : 'preview-frame');
+      const preview = this.makePreview();
+      frame.append(preview);
+      if (this.previewExpanded) tools.append(el('small','hint','Separates Fenster blockiert. Die Vorschau ist im Editor vergrößert.'));
+      area.append(banner,group,selectors,panel,tools,frame);
+      this.renderPreviewWindow();
       return area;
     }
 
