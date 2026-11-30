@@ -6,7 +6,7 @@ const context=vm.createContext({HTMLElement:class {},window:{},customElements:{g
 vm.runInContext(readFileSync(new URL('../dist/rauchmelder-card.js',import.meta.url),'utf8'),context);
 const M=context.Rauchmelder;
 const state=(state,attributes={},last_updated=new Date().toISOString())=>({state,attributes,last_updated});
-function sample(){const entities={smoke:'binary_sensor.demo_smoke',siren_state:'sensor.demo_siren_state',battery:'sensor.demo_battery',last_seen:'sensor.demo_last_seen',alarm:'select.demo_alarm',self_test:'switch.demo_self_test',pre_alarm:'switch.demo_pre_alarm',heartbeat:'switch.demo_heartbeat'};const c=M.normalize({devices:[{id:'demo',name:'Beispiel',x:50,y:50,entities}],controls:true});const h={entities:Object.fromEntries(Object.values(entities).map(id=>[id,{device_id:'demo-detector'}])),states:{[entities.smoke]:state('off'),[entities.siren_state]:state('clear'),[entities.battery]:state('100'),[entities.last_seen]:state(new Date().toISOString()),[entities.alarm]:state('stop',{options:['stop','pre_alarm','fire','burglar']}),[entities.self_test]:state('off'),[entities.pre_alarm]:state('on'),[entities.heartbeat]:state('on')}};return {c,h,d:c.devices[0],entities};}
+function sample(){const entities={smoke:'binary_sensor.demo_smoke',siren_state:'sensor.demo_siren_state',battery:'sensor.demo_battery',last_seen:'sensor.demo_last_seen',alarm:'select.demo_alarm',self_test:'switch.demo_self_test',pre_alarm:'switch.demo_pre_alarm',heartbeat:'switch.demo_heartbeat'};const c=M.normalize({devices:[{id:'demo',name:'Beispiel',x:50,y:50,entities}],controls:true});const h={entities:Object.fromEntries(Object.values(entities).map(id=>[id,{device_id:'demo-detector'}])),states:{[entities.smoke]:state('off'),[entities.siren_state]:state('clear'),[entities.battery]:state('100'),[entities.last_seen]:state(new Date().toISOString()),[entities.alarm]:state('unknown',{options:['stop','pre_alarm','fire','burglar']}),[entities.self_test]:state('off'),[entities.pre_alarm]:state('on'),[entities.heartbeat]:state('on')}};return {c,h,d:c.devices[0],entities};}
 test('empty card and missing sensors never claim normal status',()=>{assert.equal(M.summary(undefined,M.normalize({})).worst,'unknown');const {c,d}=sample();assert.equal(M.status(undefined,d,c),'unknown');});
 test('normal and switches are independent of live alarm',()=>{const {c,h,d}=sample();assert.equal(M.status(h,d,c),'ok');});
 test('smoke outranks prealarm, burglary and offline',()=>{const {c,h,d,entities}=sample();h.states[entities.smoke]=state('on');h.states[entities.siren_state]=state('burglar');assert.equal(M.status(h,d,c),'smoke');h.states[entities.siren_state]=state('unavailable');assert.equal(M.status(h,d,c),'smoke');});
@@ -14,7 +14,7 @@ test('prealarm and test come from reported siren',()=>{const {c,h,d,entities}=sa
 test('battery, unknown, stale and offline states',()=>{const {c,h,d,entities}=sample();h.states[entities.battery]=state('19');assert.equal(M.status(h,d,c),'battery');h.states[entities.battery]=state('unknown');assert.equal(M.status(h,d,c),'unknown');h.states[entities.battery]=state('95');h.states[entities.last_seen]=state('2000-01-01T00:00:00Z');assert.equal(M.status(h,d,c),'offline');h.states[entities.last_seen]=state('bad');assert.equal(M.status(h,d,c),'unknown');h.states[entities.smoke]=state('unavailable');assert.equal(M.status(h,d,c),'offline');});
 test('reject unknown siren enum and aggregate mixed states',()=>{const {c,h,d,entities}=sample();h.states[entities.siren_state]=state('unrecognized');assert.equal(M.status(h,d,c),'unknown');assert.equal(M.summary(h,c).offline,1);});
 test('manual actions honor configuration; reported smoke blocks starts only',()=>{const {c,h,d,entities}=sample();assert.equal(M.command(h,d,{...c,controls:false},'burglar'),undefined);assert.equal(M.command(h,d,c,'stop').data.option,'stop');assert.equal(M.command(h,d,c,'burglar').data.option,'burglar');assert.equal(M.command(h,d,c,'self_test').service,'turn_on');h.states[entities.siren_state]=state('burglar');assert.equal(M.command(h,d,c,'stop').data.option,'stop');h.states[entities.smoke]=state('on');assert.equal(M.command(h,d,c,'stop').data.option,'stop');assert.equal(M.command(h,d,c,'burglar'),undefined);assert.equal(M.command(h,d,c,'self_test'),undefined);});
-test('stale data does not block stop; unsupported start remains blocked',()=>{const {c,h,d,entities}=sample();h.states[entities.siren_state]=state('burglar');h.states[entities.last_seen]=state(new Date(Date.now()-((c.max_age_minutes+1)*60000)).toISOString());assert.equal(M.command(h,d,c,'stop').data.option,'stop');h.states[entities.siren_state]=state('clear');h.states[entities.alarm]=state('stop',{options:['stop']});assert.equal(M.command(h,d,c,'burglar'),undefined);});
+test('stale data does not block stop; unsupported start remains blocked',()=>{const {c,h,d,entities}=sample();h.states[entities.siren_state]=state('burglar');h.states[entities.last_seen]=state(new Date(Date.now()-((c.max_age_minutes+1)*60000)).toISOString());assert.equal(M.command(h,d,c,'stop').data.option,'stop');h.states[entities.siren_state]=state('clear');h.states[entities.alarm]=state('unknown',{options:['stop']});assert.equal(M.command(h,d,c,'burglar'),undefined);});
 test('configuration rejects external images and wrong entity domains',()=>{for(const path of ['https://example.org/a.webp','//example.org/a','/local/../a','/local/a?b=x','data:image/png,abc','/local/%2e%2e/a'])assert.equal(M.localImage(path),'');assert.equal(M.localImage('/local/demo.webp'),'/local/demo.webp');const c=M.normalize({devices:[{id:'demo',x:999,y:-8,entities:{smoke:'switch.demo_smoke'}}]});assert.equal(c.devices[0].x,100);assert.equal(c.devices[0].y,0);assert.equal(c.devices[0].entities.smoke,undefined);});
 test('suggestions never select entities from another registry device',()=>{const {h,entities}=sample();h.states['sensor.demo_other_battery']=state('99');h.entities={[entities.smoke]:{device_id:'demo-a'},[entities.battery]:{device_id:'demo-a'},'sensor.demo_other_battery':{device_id:'demo-b'}};assert.equal(M.suggest(h,entities.smoke).battery,entities.battery);});
 test('unavailable data is not zero',()=>{assert.equal(M.display(state('unavailable'),'battery'),'—');assert.equal(M.display(state('0',{unit_of_measurement:'lx'}),'illuminance'),'0 lx');});
@@ -194,6 +194,29 @@ test('all supported audible commands use the configured option or self-test swit
   assert.equal(M.command(h,d,c,'stop').data.option,'stop');
 });
 
+test('command selector updates do not affect reports or repeat commands from state alone', () => {
+  const {h,d,c,entities}=sample();
+  for (const [option,report] of [['pre_alarm','pre'],['fire','fire'],['burglar','burglar']]) {
+    const selector=h.states[entities.alarm];
+    assert.equal(selector.state,'unknown');
+    assert.equal(M.command(h,d,c,option).data.option,option);
+    selector.state=option;
+    assert.equal(M.status(h,d,c),'ok','the command option cannot report a siren');
+    h.states[entities.siren_state]=state(option);
+    selector.state='unknown';
+    assert.equal(M.status(h,d,c),report);
+    assert.equal(M.summary(h,c).worst,report);
+    assert.equal(M.reachability(h,d,c),'online');
+    assert.equal(M.assessCommand(h,d,c,option).reason,'already');
+    assert.equal(M.command(h,d,c,'stop').data.option,'stop');
+    h.states[entities.smoke]=state('on');
+    assert.equal(M.status(h,d,c),'smoke');
+    h.states[entities.smoke]=state('off');
+    h.states[entities.siren_state]=state('clear');
+    assert.equal(M.command(h,d,c,option).data.option,option);
+  }
+});
+
 test('disabled, unavailable, unsupported and incorrectly associated commands explain the block', () => {
   const {h,d,c,entities}=sample();
   const why = (action, config=c) => M.assessCommand(h,d,config,action).reason;
@@ -204,8 +227,16 @@ test('disabled, unavailable, unsupported and incorrectly associated commands exp
   h.entities[entities.alarm]={device_id:'demo-foreign'};
   assert.equal(why('fire'),'missing');
   h.entities[entities.alarm]={device_id:'demo-detector'};
-  h.states[entities.alarm]=state('stop',{options:['stop','burglar']});
+  delete h.states[entities.alarm];
+  assert.equal(why('fire'),'unknown');
+  h.states[entities.alarm]=state('unknown',{options:['stop','burglar']});
   assert.equal(why('fire'),'unsupported');
+  h.states[entities.alarm].state='unavailable';
+  assert.equal(why('burglar'),'offline');
+  assert.equal(M.reachability(h,d,c),'online');
+  h.states[entities.alarm].state='unknown';
+  h.states[entities.self_test]=state('unknown');
+  assert.equal(why('self_test'),'unknown');
   h.states[entities.smoke]=state('unavailable');
   assert.equal(why('burglar'),'offline');
   h.states[entities.smoke]=state('unknown');
@@ -317,4 +348,100 @@ test('availability must be assigned to the same physical detector', () => {
   assert.equal(M.reachability(h,d,c),'online');
   h.states[d.availability]=state('off');
   assert.equal(M.assessCommand(h,d,c,'fire').reason,'offline');
+});
+
+test('measurements use German precision and reject invalid readings', () => {
+  for (const [field,value,unit,expected] of [
+    ['temperature','21.16','°C','21,2 °C'], ['temperature','-1','°C','-1,0 °C'],
+    ['humidity','46.59',undefined,'46,6 %'], ['humidity','100.1',undefined,'—'],
+    ['battery','87.2',undefined,'87 %'], ['aqi','23.435',undefined,'23,44'],
+    ['eco2','1234.3',undefined,'1.234 ppm'], ['illuminance','2400.6',undefined,'2.401 lx'],
+    ['linkquality','129','lqi','129 LQI'], ['linkquality','-71','dBm','—'],
+    ['eco2',' ',undefined,'—'], ['temperature','NaN',undefined,'—'],
+    ['aqi','0x52',undefined,'—'], ['illuminance','Infinity',undefined,'—']
+  ]) assert.equal(M.display(state(value,{unit_of_measurement:unit}),field),expected);
+});
+
+test('signal bars use the 0–255 LQI scale and do not interpret dBm', () => {
+  for (const [lqi,bars] of [[0,0],[1,1],[64,1],[65,2],[128,2],[129,3],[192,3],[193,4],[255,4],[256,undefined]]) {
+    assert.equal(M.linkBars(state(String(lqi))),bars);
+  }
+  assert.equal(M.linkBars(state('71',{unit_of_measurement:'dBm'})),undefined);
+  assert.equal(M.linkBars(state('unavailable')),undefined);
+});
+
+test('communication time uses the reporting timestamp and a relative clock', () => {
+  const now=Date.parse('2026-01-15T12:00:00Z');
+  const recent=M.communicationTime(state('2026-01-15T11:52:00Z'),now);
+  assert.equal(recent.relative,'vor 8 Minuten');
+  assert.match(recent.exact,/15\.01\.26.*:\d{2}:00/);
+  assert.equal(M.communicationTime(state('2026-01-15T10:40:00Z'),now).relative,'vor 1 Stunde');
+  assert.equal(M.communicationTime(state('2026-01-14T11:52:00Z'),now).relative,'vor 1 Tag');
+  assert.equal(M.communicationTime(state('2026-01-15T11:59:55Z'),now).relative,'gerade eben');
+  for (const invalid of ['unknown','42','2026-01-15','2026-01-15T12:06:00Z']) {
+    assert.equal(M.communicationTime(state(invalid),now),undefined);
+  }
+});
+
+test('Twinguard air-purity bands include their exact limits and take equal scale widths', () => {
+  for (const [index,ppm,grade,position] of [
+    [0,500,'good',0], [49,990,'good',49/150], [50,1000,'medium',1/3], [51,1010,'medium',51/150],
+    [100,1500,'medium',2/3], [101,1510,'poor',(2+1/400)/3], [500,5500,'poor',1]
+  ]) {
+    const aqi=state(String(index));
+    const eco2=state(String(ppm),{unit_of_measurement:'ppm'});
+    for (const result of [M.assessAirPurity(aqi,eco2),M.assessAirPurity(aqi,undefined),M.assessAirPurity(undefined,eco2,true)]) {
+      assert.equal(result.grade,grade);
+      assert.ok(Math.abs(result.position-position)<1e-10);
+    }
+    assert.equal(M.assessAirPurity(undefined,eco2).grade,'unknown');
+  }
+});
+
+test('air purity handles missing, invalid and conflicting reports without replacing measurements', () => {
+  const aqi=state('25');
+  const eco2=state('750',{unit_of_measurement:'ppm'});
+  assert.equal(M.assessAirPurity(undefined,undefined,true).grade,'unknown');
+  assert.equal(M.assessAirPurity(aqi,state('unavailable')).grade,'good');
+  assert.equal(M.assessAirPurity(state('unknown'),eco2,true).grade,'good');
+  for (const invalid of [state('-1'),state('501'),state(' '),state('bad'),state('NaN'),state('25',{unit_of_measurement:'ppm'})]) {
+    assert.equal(M.assessAirPurity(invalid,eco2,true).grade,'unknown');
+    assert.equal(M.display(invalid,'aqi'),'—');
+  }
+  for (const invalid of [state('499'),state('5501'),state('bad'),state('750',{unit_of_measurement:'ppb'})]) {
+    assert.equal(M.assessAirPurity(aqi,invalid,true).grade,'unknown');
+    assert.equal(M.assessAirPurity(undefined,invalid,true).grade,'unknown');
+    assert.equal(M.display(invalid,'eco2'),'—');
+  }
+  assert.equal(M.assessAirPurity(aqi,state('760')).grade,'unknown','mismatch within the same band');
+  assert.equal(M.assessAirPurity(aqi,state('1500')).grade,'unknown','mismatch across bands');
+  assert.equal(M.assessAirPurity(state('49.99'),state('1000')).grade,'good','AQI takes precedence within ppm rounding');
+  assert.equal(M.display(undefined,'aqi'),'—');
+  assert.equal(M.display(undefined,'eco2'),'—');
+});
+
+test('eCO2-only rating needs the verified Twinguard MQTT profile on the correct device', () => {
+  const {h,d}=sample();
+  d.entities.eco2='sensor.demo_eco2';
+  const entry={device_id:'demo-detector',platform:'mqtt'};
+  h.entities[d.entities.eco2]=entry;
+  h.devices={'demo-detector':{model_id:'8750001213'}};
+  assert.equal(M.isTwinguardEco2(h,d),true);
+  h.devices['demo-detector']={model:'Twinguard',manufacturer:'Bosch'};
+  assert.equal(M.isTwinguardEco2(h,d),true);
+  h.devices['demo-detector']={name:'Twinguard'};
+  assert.equal(M.isTwinguardEco2(h,d),false);
+  h.devices['demo-detector']={model_id:'8750001213'};
+  entry.platform='template';
+  assert.equal(M.isTwinguardEco2(h,d),false);
+  entry.platform='mqtt';
+  h.entities[d.entities.smoke].device_id='demo-other';
+  assert.equal(M.isTwinguardEco2(h,d),false);
+});
+
+test('air-quality rating defaults on and preserves an explicit opt-out during normalization', () => {
+  const {c}=sample();
+  assert.equal(c.air_quality_rating,true);
+  assert.equal(M.normalize({...c,air_quality_rating:false}).air_quality_rating,false);
+  assert.equal(M.normalize({...c,air_quality_rating:true}).air_quality_rating,true);
 });

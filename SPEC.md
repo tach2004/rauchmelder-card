@@ -11,14 +11,38 @@
 
 Die Karte stellt den Gesamtzustand, die Hausansicht mit Geräteauswahl, die Messwerte des ausgewählten Melders, alle Gerätekacheln und die Sirenenbedienung dar. Die mitgelieferten Haus- und Geräteillustrationen sind Bestandteil des einzelnen JavaScript-Moduls. Zustandsfarben und Raumlabels sind separate, interaktive Elemente. Offline- und unbekannte Melder erscheinen grau. Die Karte unterstützt reduzierte Bewegung.
 
-Räume und Geräte haben dauerhafte IDs und Positionen relativ zur Bildfläche. Geräte lassen sich anhand ihrer Registereinträge suchen. Der Editor schlägt eindeutige Zuordnungen für die 15 Profilfelder vor und erlaubt manuelle Korrekturen. Bei fehlendem Register benötigt ein automatischer Vorschlag einen passenden Entitätspräfix. Die Gerätekonfiguration wird im HA-Karteneditor gespeichert.
+Räume und Geräte haben dauerhafte IDs und Positionen relativ zur Bildfläche. Geräte lassen sich anhand ihrer Registereinträge suchen. Der Editor schlägt eindeutige Zuordnungen für die 15 Profilfelder vor und erlaubt manuelle Korrekturen. Bei fehlendem Register benötigt ein automatischer Vorschlag einen passenden Entitätspräfix. Die Gerätekonfiguration wird im HA-Karteneditor gespeichert. Neue Karten mit dem Standardhaus starten mit neun Raumlabels ohne Gerätezuteilung. Für gespeicherte Karten mit Standardhaus ergänzt der Editor diese Labels auf ausdrücklichen Wunsch. Er erhält bestehende Labels, Zuordnungen und Positionen. Bei einem konfigurierten eigenen Hausbild blendet er das Angebot aus.
 
 Erreichbarkeit, Alarm und Batterie werden getrennt ausgewertet. Ein aktiver Alarm bleibt auch bei veralteten Daten sichtbar. Ein gesendeter Befehl und eine Bestätigung durch den Melder sind getrennte Zustände. Die Altersprüfung berücksichtigt die eingestellte Meldeschwelle schlafender Geräte.
+
+## Messwerte
+
+Temperatur und Luftfeuchtigkeit werden mit einer Nachkommastelle angezeigt, Batterie, eCO₂ und Helligkeit ganzzahlig und mit deutscher Tausendertrennung. Der Luftqualitätsindex zeigt bis zu zwei Nachkommastellen. Bei fehlenden oder ungültigen Messwerten erscheint ein Gedankenstrich. Die eingestellte Einheit der HA-Entität bleibt erhalten. Die Meldungszeit wird relativ und als Zeitstempel in der lokalen Zeitzone angezeigt. Ihr Alter wird über den bestehenden 30-Sekunden-Takt aus bereits empfangenen HA-Daten aktualisiert.
+
+Die Balken für LQI veranschaulichen die dokumentierte Zigbee2MQTT-Skala. Bei 0 bleiben die Balken leer, bei 1–64, 65–128, 129–192 und 193–255 werden ein bis vier Balken gefüllt. Die Stufen teilen die Skala in Abschnitte. Eine Bewertung der Funkverbindung oder eine Umrechnung in dBm erfolgt nicht. [Zigbee2MQTT zu Linkqualität](https://www.zigbee2mqtt.io/guide/faq/)
+
+### Luftreinheit
+
+Der Zigbee2MQTT-Converter übernimmt `airpurity` als AQI und berechnet daraus `eCO₂ = AQI × 10 + 500`. eCO₂ ist ein TVOC-basierter Schätzwert für das CO₂-Äquivalent. Die Kachel nutzt die vorhandenen Home-Assistant-Entitäten und öffnet ihre Details getrennt. [Zigbee2MQTT-Geräteprofil](https://www.zigbee2mqtt.io/devices/8750001213.html) · [Converter-Quellcode](https://github.com/Koenkk/zigbee-herdsman-converters/blob/3f16a42398824ecd81f7f7d0d5dd391b76663c21/src/devices/bosch.ts#L276-L281)
+
+Die Twinguard-Grenzen folgen der Auskunft der Bosch-Smart-Home-Community-Leitung. Die AQI-Grenzen ergeben sich aus der Umrechnung des Converters. [Bosch zum Messbereich](https://www.bosch-smarthome.com/de/de/support/hilfe/hilfe-zum-produkt/hilfe-zum-twinguard/) · [Bosch-Auskunft zu den Schwellen](https://community.bosch-smarthome.com/t5/funktionen-und-nutzung/twinguard-wie-sind-die-grenzwerte-f%C3%BCr-die-luftg%C3%BCte/td-p/477)
+
+| Bewertung | AQI | eCO₂ | Farbe |
+| --- | --- | --- | --- |
+| Gut | 0 bis unter 50 | 500 bis unter 1.000 ppm | `#63ed8c` |
+| Mittel | 50 bis einschließlich 100 | 1.000 bis einschließlich 1.500 ppm | `#eac34b` |
+| Schlecht | über 100 bis 500 | über 1.500 bis 5.500 ppm | `#ff505b` |
+
+Die Qualitätsskala besteht aus drei gleich breiten Bereichen. Innerhalb eines Bereichs liegt der Marker proportional zum jeweiligen AQI-Intervall. Die gesamte Skala ist damit abschnittsweise linear. Die Einstufung nutzt primär den AQI. Fehlt er, ist eine Einstufung aus eCO₂ nur nach bestätigter Zuordnung zum selben Twinguard-MQTT-Gerät möglich. Ungültige oder außerhalb des Profilbereichs liegende Werte führen zur Anzeige „Unbekannt“ ohne Marker. Dasselbe gilt, wenn die vorhandenen Angaben um mehr als 0,5 ppm von der Converter-Beziehung abweichen. Die Toleranz entspricht einer Rundung auf ganze ppm. Fehlende Messwerte erscheinen weiterhin als Gedankenstrich.
+
+`air_quality_rating` ist in bestehenden und neuen Konfigurationen standardmäßig aktiv. Der Editor speichert ein ausdrückliches Ausschalten unter **Allgemein → Luftqualitätsbewertung**. Die Einstellung steuert Farbakzente, Skala und Bewertungstext für Desktop und Handy, einschließlich des AQI-Werts in der Geräteübersicht. Die Bewertung arbeitet unabhängig von Rauch, Sirene, Verfügbarkeit und Alarmanimationen.
 
 ## Sirenensteuerung und visueller Statustest
 
 Die Karte vergleicht Geräte- und Entitätszuordnungen mit Home Assistant. Mehrfache Zuordnungen bleiben zur Korrektur sichtbar und zählen für die Gesamtzahl als ein Gerät. Die Zielauswahl unterscheidet einen einzelnen Melder, eine freie Auswahl und alle für Gruppenbefehle freigegebenen Melder. Sammelbefehle zeigen geeignete und übersprungene Geräte in der Bestätigung. Vor jedem einzelnen Serviceaufruf wird erneut geprüft. Die Rückmeldung weist übermittelte, fehlgeschlagene und übersprungene Befehle separat aus. Die Statusanzeige liest ausschließlich HA-Zustände. Ein vom Converter gemeldeter passender Sirenenstatus bestätigt für sich keine physische Auslösung. Bei Rauchmeldung bleibt die Anzeige rot. Eine gleichzeitig stumm gemeldete Sirene wird separat angezeigt.
 
+Die Alarm-Select-Entität liefert die Befehlsoptionen `stop`, `fire`, `pre_alarm` und `burglar` im Attribut `options`. Auch bei ihrem üblichen Zustand `unknown` stehen diese Optionen für die manuelle Bedienung bereit, sofern die übrigen Prüfungen erfüllt sind. Der Detaildialog kennzeichnet den Select als Befehlsentität. Für die Raucherkennung und den gemeldeten Sirenenstatus sind die Rauchentität und `siren_state` maßgeblich. Die Rückkehr des Selects zu `unknown` beeinflusst weder diese Anzeigen noch die Erreichbarkeit oder den Gesamtstatus.
+
 Der Alarmanlagenbereich ist separat konfigurierbar. Unterstützte Scharfschaltmodi werden über die Funktionen der Entität ermittelt. Bei Freigabe zeigt die Karte das native HA-Alarm-Panel mit den unterstützten Modi an. Falls die integrierte Karte nicht verfügbar ist, öffnet sie die native Entitätsansicht. PIN und Berechtigungen bleiben in Home Assistant.
 
-Der visuelle Statustest läuft im Editor in einer separaten Kartenkopie. Eine größere Vorschau lässt sich in einem eigenen Fenster öffnen. Sirenenstatus und optionale Alarmanlage lassen sich ebenfalls simulieren. Testzustände lassen sich pro Melder oder gemeinsam wählen und zurücksetzen. Sie werden nur im Arbeitsspeicher gehalten. Die Vorschau empfängt keine Live-Entitäten und löst keine Home-Assistant-Befehle aus.
+Der visuelle Statustest läuft im Editor in einer separaten Kartenkopie. Eine größere Vorschau lässt sich in einem eigenen Fenster öffnen. Sirenenstatus, optionale Alarmanlage und die Stufen Gut, Mittel, Schlecht und Unbekannt der Luftreinheit lassen sich ebenfalls simulieren. Testzustände lassen sich pro Melder oder gemeinsam wählen und zurücksetzen. Sie werden nur im Arbeitsspeicher gehalten. Die Vorschau empfängt keine Live-Entitäten und löst keine Home-Assistant-Befehle aus.

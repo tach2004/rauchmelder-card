@@ -17,7 +17,7 @@ var Rauchmelder;
     Rauchmelder.fields = {
         smoke: 'Rauch erkannt', alarm: 'Alarmsteuerung', sensitivity: 'Empfindlichkeit', aqi: 'Luftqualitätsindex',
         battery: 'Batterie', eco2: 'eCO₂', humidity: 'Luftfeuchtigkeit', illuminance: 'Helligkeit',
-        last_seen: 'Zuletzt gesehen', linkquality: 'Verbindungsqualität', siren_state: 'Sirenenstatus',
+        last_seen: 'Letzte Kommunikation', linkquality: 'Verbindungsqualität', siren_state: 'Sirenenstatus',
         temperature: 'Temperatur', heartbeat: 'LED-Heartbeat', pre_alarm: 'Voralarmfunktion', self_test: 'Selbsttest'
     };
     const profileFields = Object.keys(Rauchmelder.fields);
@@ -74,6 +74,15 @@ var Rauchmelder;
         }
     }
     Rauchmelder.EntityRegistryView = EntityRegistryView;
+    function standardRooms() {
+        const layout = [
+            ['Schlafzimmer', 'schlafzimmer', 26, 36], ['Heizungsraum', 'heizungsraum', 52, 36], ['Abstellraum', 'abstellraum', 75, 36],
+            ['Wohnzimmer', 'wohnzimmer', 26, 63], ['Flur EG', 'flur-eg', 51, 63], ['Küche', 'kueche', 75, 63],
+            ['Werkstatt', 'werkstatt', 26, 88], ['Flur Keller', 'flur-keller', 51, 88], ['Waschküche', 'waschkueche', 75, 88]
+        ];
+        return layout.map(([name, id, x, y]) => ({ id: 'haus-' + id, name, x, y, mobile_x: x, mobile_y: y }));
+    }
+    Rauchmelder.standardRooms = standardRooms;
     Rauchmelder.info = {
         smoke: { label: 'Rauch erkannt', color: '#ff505b', rank: 9 }, fire: { label: 'Feueralarmsirene gemeldet', color: '#ff505b', rank: 8 }, pre: { label: 'Voralarm', color: '#ffad42', rank: 7 },
         burglar: { label: 'Einbruchalarm', color: '#bf86ff', rank: 6 }, test: { label: 'Selbsttest', color: '#55c6ff', rank: 3 },
@@ -162,7 +171,8 @@ var Rauchmelder;
         return {
             type: 'custom:rauchmelder-card', title: typeof raw.title === 'string' ? raw.title : 'Rauchmelder-Zentrale',
             house_image: localImage(raw.house_image), devices, rooms, controls: raw.controls === true,
-            animations: raw.animations !== false, battery_warning: bounded(raw.battery_warning, 0, 100, 20),
+            animations: raw.animations !== false, air_quality_rating: raw.air_quality_rating !== false,
+            battery_warning: bounded(raw.battery_warning, 0, 100, 20),
             max_age_minutes: bounded(raw.max_age_minutes, 0, 10080, 1500), panel_controls: raw.panel_controls === true, show_alarm_panel: raw.show_alarm_panel !== false,
             desktop_width: bounded(raw.desktop_width, 900, 3200, 1400), desktop_font: bounded(raw.desktop_font, 80, 150, 100),
             desktop_tile_width: bounded(raw.desktop_tile_width, 160, 320, 205), mobile_font: bounded(raw.mobile_font, 80, 150, 100),
@@ -323,26 +333,111 @@ var Rauchmelder;
         };
     }
     Rauchmelder.summary = summary;
+    const integer = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 });
+    const decimal = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     const numberFormat = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
-    const dateFormat = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+    const dateFormat = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 'medium' });
+    const relative = new Intl.RelativeTimeFormat('de-DE', { numeric: 'always' });
+    const units = { battery: '%', humidity: '%', eco2: 'ppm', illuminance: 'lx', linkquality: 'LQI' };
+    function communicationTime(s, now = Date.now()) {
+        if (!Rauchmelder.known(s) || !/^\d{4}-\d{2}-\d{2}T/.test(s.state))
+            return;
+        const time = Date.parse(s.state);
+        if (!Number.isFinite(time) || time > now + 300000)
+            return;
+        const elapsed = Math.max(0, now - time);
+        const minutes = Math.floor(elapsed / 60000);
+        const hours = Math.floor(minutes / 60);
+        const text = !minutes ? 'gerade eben' : minutes < 60 ? relative.format(-minutes, 'minute')
+            : hours < 24 ? relative.format(-hours, 'hour') : relative.format(-Math.floor(hours / 24), 'day');
+        return { relative: text, exact: dateFormat.format(time) };
+    }
+    Rauchmelder.communicationTime = communicationTime;
+    function numericReading(s) {
+        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(s.state.trim()))
+            return;
+        const value = Number(s.state);
+        return Number.isFinite(value) ? value : undefined;
+    }
+    Rauchmelder.airGrades = { good: 'Gut', medium: 'Mittel', poor: 'Schlecht', unknown: 'Unbekannt' };
+    function airNumber(state, field) {
+        const unit = state.attributes.unit_of_measurement;
+        if (unit && (typeof unit !== 'string' || unit.trim().toLowerCase() !== (field === 'aqi' ? 'aqi' : 'ppm')))
+            return;
+        const n = numericReading(state);
+        const [min, max] = field === 'aqi' ? [0, 500] : [500, 5500];
+        if (n !== undefined && n >= min && n <= max)
+            return n;
+    }
+    function isTwinguardEco2(h, d) {
+        const target = d.entities.eco2;
+        if (!h || !target || !matchesField(h, target, 'eco2'))
+            return false;
+        const entry = h.entities?.[target];
+        const owner = entry?.device_id;
+        if (entry?.platform !== 'mqtt' || !owner || owner !== h.entities?.[d.entities.smoke || '']?.device_id ||
+            (d.registry_id && owner !== d.registry_id))
+            return false;
+        const device = h.devices?.[owner];
+        return device?.model_id === '8750001213' || (!device?.model_id &&
+            (device?.model === '8750001213' || (device?.manufacturer === 'Bosch' &&
+                ['Twinguard', 'Twinguard (8750001213)'].includes(device.model || ''))));
+    }
+    Rauchmelder.isTwinguardEco2 = isTwinguardEco2;
+    function assessAirPurity(aqi, eco2, verifiedEco2 = false) {
+        const index = Rauchmelder.known(aqi) ? airNumber(aqi, 'aqi') : undefined;
+        const equivalent = Rauchmelder.known(eco2) ? airNumber(eco2, 'eco2') : undefined;
+        const invalid = (state, value) => state && value === undefined && !['unknown', 'unavailable'].includes(state.state);
+        if (invalid(aqi, index) || invalid(eco2, equivalent))
+            return { grade: 'unknown' };
+        if (index !== undefined && equivalent !== undefined && Math.abs(index * 10 + 500 - equivalent) > 0.5) {
+            return { grade: 'unknown' };
+        }
+        const n = index ?? (verifiedEco2 && equivalent !== undefined ? (equivalent - 500) / 10 : undefined);
+        if (n === undefined)
+            return { grade: 'unknown' };
+        if (n < 50)
+            return { grade: 'good', position: n / 50 / 3 };
+        if (n <= 100)
+            return { grade: 'medium', position: (1 + (n - 50) / 50) / 3 };
+        return { grade: 'poor', position: (2 + (n - 100) / 400) / 3 };
+    }
+    Rauchmelder.assessAirPurity = assessAirPurity;
+    function linkBars(s) {
+        if (!Rauchmelder.known(s))
+            return;
+        const unit = s.attributes.unit_of_measurement;
+        if (unit && (typeof unit !== 'string' || unit.toLowerCase() !== 'lqi'))
+            return;
+        const value = numericReading(s);
+        if (value === undefined || value < 0 || value > 255)
+            return;
+        return Math.ceil(value / 64);
+    }
+    Rauchmelder.linkBars = linkBars;
     function display(s, f) {
         if (!Rauchmelder.known(s))
             return '—';
-        if (f === 'last_seen') {
-            const time = Date.parse(s.state);
-            return Number.isFinite(time) ? dateFormat.format(time) : '—';
-        }
+        if (f === 'last_seen')
+            return communicationTime(s)?.exact ?? '—';
         if (f === 'battery' && batteryLevel(s) === undefined)
             return '—';
+        if (f === 'temperature' || f === 'humidity' || f === 'aqi' || f === 'eco2' || f === 'illuminance' ||
+            f === 'battery' || f === 'linkquality') {
+            const value = f === 'aqi' || f === 'eco2' ? airNumber(s, f) : numericReading(s);
+            if (value === undefined || (f !== 'temperature' && value < 0) || (f === 'humidity' && value > 100))
+                return '—';
+            const format = f === 'temperature' || f === 'humidity' ? decimal : f === 'aqi' ? numberFormat : integer;
+            const attribute = s.attributes.unit_of_measurement;
+            const unit = typeof attribute === 'string' && attribute ? attribute : units[f];
+            const label = f === 'linkquality' && unit?.toLowerCase() === 'lqi' ? 'LQI' : unit;
+            return format.format(value) + (label ? ' ' + label : '');
+        }
         const labels = {
             on: 'Ein', off: 'Aus', clear: 'Ruhe', pre_alarm: 'Voralarm', fire: 'Feueralarm', burglar: 'Einbruchalarm',
             self_test: 'Selbsttest', stop: 'Stopp', silenced: 'Stumm gemeldet', low: 'Niedrig', medium: 'Mittel', high: 'Hoch'
         };
-        if (Object.hasOwn(labels, s.state))
-            return labels[s.state];
-        const n = Number(s.state);
-        const unit = s.attributes.unit_of_measurement;
-        return (Number.isFinite(n) ? numberFormat.format(n) : s.state) + (typeof unit === 'string' && unit ? ' ' + unit : '');
+        return Object.hasOwn(labels, s.state) ? labels[s.state] : s.state;
     }
     Rauchmelder.display = display;
     const classes = {
@@ -531,10 +626,13 @@ var Rauchmelder;
         if (reachability(h, d, { ...c, max_age_minutes: 0 }, now) === 'offline' || state?.state === 'unavailable') {
             return { reason: 'offline' };
         }
-        if (reachability(h, d, c, now) !== 'online' || smoke?.state !== 'off' || !Rauchmelder.known(siren) || !Rauchmelder.known(state)) {
+        if (reachability(h, d, c, now) !== 'online' || smoke?.state !== 'off' || !Rauchmelder.known(siren) || !state ||
+            (action === 'self_test' && !Rauchmelder.known(state))) {
             return { reason: 'unknown' };
         }
-        if (action !== 'self_test' && (!Array.isArray(state.attributes.options) || !state.attributes.options.includes(action))) {
+        // The alarm select publishes command options and normally reports unknown.
+        const options = state.attributes.options;
+        if (action !== 'self_test' && (!Array.isArray(options) || !options.includes(action))) {
             return { reason: 'unsupported' };
         }
         if (action === siren.state || (action === 'self_test' && state.state === 'on'))
@@ -663,7 +761,7 @@ var Rauchmelder;
   --surface:linear-gradient(155deg,#192b34 0%,#0a1a22 58%,#08171d 100%);
 }
 * { box-sizing:border-box }
-.card,.popup { color-scheme:dark; font-size:var(--font-desktop,100%); line-height:1.32 }
+.card,.popup { color-scheme:dark; font-size:calc(clamp(1rem,1.28cqw,1.32rem) * var(--font-desktop-scale,1)); line-height:1.32 }
 .card {
   display:grid; gap:.55em; padding:.55em; min-width:0; overflow-wrap:anywhere; border-radius:15px;
   background:radial-gradient(ellipse at 45% 0%,#0d212c,transparent 54%),#030d14;
@@ -697,14 +795,14 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .summary-device { width:2.25em; height:1.7em; object-fit:contain }
 .summary-add { color:var(--cyan); font-weight:650; font-size:1.06em; align-self:stretch }
 .summary-add .icon { width:1.55em; height:1.55em }
-.upper { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:start; gap:.55em }
-.house { position:relative; isolation:isolate; width:100%; align-self:center; overflow:hidden; border-radius:.65em; background:#091820 }
+.upper { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:.62em }
+.house { position:relative; isolation:isolate; width:100%; overflow:hidden; border-radius:.65em; background:#091820 }
 .house-image { display:block; width:100%; height:auto }
 .house-image:not([src^="/"]) { aspect-ratio:1672/941 }
 .image-error { position:absolute; bottom:0; background:#142126; padding:.3em; font-size:.72em }
 .marker,.room-label { position:absolute; left:var(--x); top:var(--y); transform:translate(-50%,-50%); z-index:1 }
-.marker { width:clamp(24px,2.65cqw,55px); aspect-ratio:1; display:grid; place-items:center; color:var(--status) }
-.ceiling { width:90%; height:90%; object-fit:contain; filter:drop-shadow(0 0 2px white) drop-shadow(0 0 4px var(--status)) drop-shadow(0 0 6px var(--status)) }
+.marker { width:clamp(28px,2.8cqw,56px); aspect-ratio:1; display:grid; place-items:center; color:var(--status) }
+.ceiling { width:84%; height:auto; object-fit:contain; filter:drop-shadow(0 -.07em .09em #09131a) drop-shadow(0 .12em .18em var(--status)) drop-shadow(0 .25em .36em color-mix(in srgb,var(--status) 66%,transparent)) }
 .marker:is([data-status=unknown],[data-status=offline]) .ceiling { filter:grayscale(1); opacity:.8 }
 .animated .active-signal {
   --pulse-speed:1.65s;
@@ -717,45 +815,85 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .animated :is(.tile,.detail):is([data-status=pre],[data-status=smoke],[data-status=fire],[data-status=burglar],[data-status=test]) {
   animation:status-border var(--pulse-speed) ease-in-out infinite alternate;
 }
+.animated .marker.active-signal .ceiling { animation-name:ceiling-glow }
+@keyframes ceiling-glow { to { filter:drop-shadow(0 -.07em .09em #09131a) drop-shadow(0 .12em .27em var(--status)) drop-shadow(0 .25em .59em var(--status)) } }
 @keyframes status-border { to { border-color:var(--status); } }
 @keyframes signal { to { filter:drop-shadow(0 0 4px white) drop-shadow(0 0 9px var(--status)) drop-shadow(0 0 12px var(--status)) } }
 .room-label,.marker-label {
   font-size:clamp(10px,.95cqw,15px); line-height:1.2; font-weight:600; border:1px solid var(--status,#adb9bf);
   border-radius:1.1em; padding:.22em .62em; color:#f6f8f9; background:#07131bee; text-align:center;
 }
-.room-label { z-index:2; max-width:35% }
+.room-label { z-index:2; max-width:35%; overflow-wrap:anywhere }
+button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
+.room-label.empty-room { pointer-events:none }
 .marker-label { position:absolute; top:92%; left:50%; transform:translateX(-50%); width:max-content; max-width:min(17cqw,12em) }
 .room-label[aria-pressed=true],.marker[aria-pressed=true] .marker-label { box-shadow:0 0 .35em var(--status),inset 0 0 .2em var(--status) }
-.detail { position:relative; align-self:stretch; display:flex; flex-direction:column; justify-content:space-between; gap:.6em; min-width:0; padding:.85em }
-.detail-top { flex:1; display:grid; align-items:center; grid-template-columns:minmax(0,1fr) minmax(0,.94fr); gap:.4em }
-.detail-data { min-width:0 }
+.detail { position:relative; align-self:stretch; display:flex; flex-direction:column; gap:.62em; min-width:0; padding:clamp(.8em,1.18cqw,1.08em) }
+.detail-top { flex:1; display:grid; align-items:start; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:.54em }
+.detail-data { display:flex; flex-direction:column; min-width:0; height:100% }
 .device-heading,.tile-head { display:flex; align-items:center; gap:.55em }
-.device-heading h2 { font-size:1.26em }
+.detail-heading { display:flex; align-items:center; justify-content:space-between; gap:.45em .6em; flex-wrap:wrap }
+.device-heading h2 { font-size:1.48em }
 .device-heading small { display:block; margin-top:.1em }
 .device-symbol { width:2.75em; height:2.4em; flex:none; object-fit:contain; padding:.18em .28em; border-radius:40%; background:linear-gradient(145deg,#29454b,#11262d) }
-.product { align-self:stretch; display:grid; place-items:center; background:radial-gradient(ellipse,#71838b38 0,transparent 70%); min-width:0 }
-.device-photo { width:100%; max-height:14em; object-fit:contain; filter:drop-shadow(0 .35em .55em #0009) }
+.product { align-self:stretch; display:grid; align-items:center; background:radial-gradient(ellipse,#71838b38 0,transparent 70%); min-width:0; padding:.16em }
+.device-photo { width:100%; max-height:12em; aspect-ratio:768/554; object-fit:contain; filter:drop-shadow(0 .35em .55em #0009) }
 .icon-button { width:2.3em; height:2.3em; display:grid; place-items:center; color:#c2d6df; border-radius:.4em }
-.details-open { align-self:flex-start; color:var(--cyan) }
+.details-open { color:var(--cyan); flex:none }
 .detail-state,.tile-status { display:flex; gap:.5em; align-items:center; justify-content:space-between; flex-wrap:wrap }
-.detail-state { margin:.58em 0 .15em }
+.detail-state { margin:0 0 .21em; justify-content:flex-start }
 .state { display:inline-flex; align-items:center; gap:.43em; color:var(--status); line-height:1.16 }
 .state-icon { border:1.8px solid currentColor; border-radius:100%; width:1.22em; height:1.22em; display:inline-grid; place-items:center; flex:none; font-size:1.1em }
-.detail .state { font-size:1.23em }
+.detail .state { font-size:1.38em }
 .reach { display:inline-block; border:1px solid #69808a; background:#14232c; color:#c3ccd3; font-size:.7em; padding:.17em .57em; border-radius:1em }
 .reach[data-reach=online] { color:#b4f1bf; border-color:#2c5e41; background:#103125 }
-.siren-state { display:block; color:var(--muted); font-size:.77em; margin:0 0 .4em }
+.siren-state { align-self:flex-start; color:var(--muted); font-size:.79em; margin:0 0 .33em; min-height:1.7em }
 .row { display:flex; width:100%; align-items:center; gap:.42em; min-width:0; font-size:.8em; padding:.28em 0; line-height:1.22 }
 .datum { border-top:1px solid #253a43 }
 .row .icon { width:1.14em; height:1.14em }
+.row-label { flex:1 }
 .row .reading { margin-left:auto; text-align:right; font-variant-numeric:tabular-nums }
+.detail .row { flex:1; font-size:.91em; padding:.4em 0 }
+.detail .reading { font-weight:650 }
+.exact-time { display:block; color:var(--muted); font-weight:400; margin-top:.16em }
+.exact-time:empty { display:none }
+.lqi-bars { display:inline-flex; align-items:end; gap:2px; margin-right:.36em; height:1em; vertical-align:-.13em; color:#87dbd3 }
+.lqi-bars[hidden] { display:none }
+.lqi-bars>span { width:.18em; height:26%; background:#48626a; border-radius:1px }
+.lqi-bars>span:nth-child(2) { height:51% }
+.lqi-bars>span:nth-child(3) { height:76% }
+.lqi-bars>span:nth-child(4) { height:100% }
+.lqi-bars>span.filled { background:currentColor }
 .row.low { color:#ffe887 }
 .metrics { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:.42em }
-.metric { display:flex; flex-direction:column; justify-content:center; align-items:center; gap:.34em; min-width:0; min-height:5.2em; padding:.4em .16em; text-align:center }
-.metric .icon { width:1.5em; height:1.5em; color:var(--cyan) }
-.metric strong { color:#ade6d7; font-size:1.08em; line-height:1.1 }
+.metric { display:flex; flex-direction:column; justify-content:center; align-items:center; gap:.34em; min-width:0; min-height:5.55em; padding:.52em .23em; text-align:center }
+.metric .icon { width:1.65em; height:1.65em; color:var(--cyan) }
+.metric strong { color:#ade6d7; font-size:1.18em; line-height:1.1 }
 .metric small { font-size:.72em; line-height:1.15; color:#e8edf0 }
+.metric .estimate { color:var(--muted); font-size:.65em }
 .metric:disabled strong { color:var(--muted) }
+[data-air-grade=good] { --air-rating:#63ed8c }
+[data-air-grade=medium] { --air-rating:#eac34b }
+[data-air-grade=poor] { --air-rating:#ff505b }
+.air-purity { grid-column:span 2; gap:.28em; padding-inline:.4em }
+.air-heading { display:flex; align-items:center; justify-content:center; gap:.4em }
+.air-heading .icon { width:1.25em; height:1.25em }
+.air-heading strong { font-size:.86em; color:inherit }
+.air-readings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%; align-items:stretch }
+.air-reading { display:flex; flex-direction:column; align-items:center; gap:.18em; min-width:0; min-height:44px; text-align:center; border-radius:.3em }
+.air-reading+.air-reading { border-inline-start:1px solid var(--border) }
+.air-reading strong { color:var(--air-rating,#ade6d7) }
+.air-scale {
+  width:calc(100% - .7em); min-height:.38em; position:relative; margin-block:.1em;
+  background:linear-gradient(to right,#63ed8c 0 33.333%,#eac34b 33.333% 66.667%,#ff505b 66.667% 100%);
+  border-radius:1em;
+}
+.air-marker {
+  position:absolute; left:var(--air-position); top:50%; width:.62em; aspect-ratio:1;
+  transform:translate(-50%,-50%); border:1px solid #f1f7fa; background:var(--air-rating);
+  box-shadow:0 0 0 1px #091820; border-radius:50%;
+}
+.air-purity .air-label { color:var(--air-rating,var(--muted)); font-weight:650 }
 .all { padding:.7em .8em .8em }
 .section-head { display:flex; align-items:center; gap:.75em; flex-wrap:wrap; margin-bottom:.65em }
 .count { background:#22353e; padding:.22em .6em; border-radius:.55em; font-size:.76em }
@@ -766,6 +904,7 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .control:disabled .icon { color:#84aeb9 }
 .add-small { border-color:#37727c; color:var(--cyan); padding:.15em .65em; min-height:1.9em }
 .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--tile-width,205px)),1fr)); gap:.63em }
+.tiles.sparse { grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--tile-width,205px)),min(100%,max(var(--tile-width,205px),14em)))) }
 .tile { min-width:0; padding:.65em .72em; display:flex; flex-direction:column; gap:.14em }
 .tile[aria-pressed=true] { border-color:var(--status); box-shadow:0 0 0 1px var(--status),inset 0 0 .75em color-mix(in srgb,var(--status) 18%,transparent) }
 .tile-head { min-height:2.65em }
@@ -775,9 +914,12 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 .tile-footer { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.35em; border-top:1px solid var(--border); margin-top:auto; padding-top:.43em }
 .tile-footer>span { display:inline-flex; align-items:center; gap:.26em; font-size:.76em }
 .tile-footer .icon { color:var(--cyan) }
-.add { display:flex; align-items:center; justify-content:center; flex-direction:column; gap:.65em; min-height:5.5em; text-align:center; border:1px dashed #5892a1; border-radius:.65em; padding:.8em; color:#e5eef1 }
+.tile-footer .tile-aqi { color:var(--air-rating,inherit) }
+.tile-footer .tile-aqi .icon { color:var(--air-rating,var(--cyan)) }
+.add { display:flex; align-items:center; justify-content:center; flex-direction:column; gap:.55em; min-height:5.1em; width:100%; max-width:10em; align-self:center; justify-self:center; text-align:center; border:1px dashed #5892a1; border-radius:.65em; padding:.8em; color:#e5eef1 }
 .add .icon { width:1.8em; height:1.8em }
 .add strong { max-width:13ch }
+.tiles.sparse .add { justify-self:start }
 .alarm { display:flex; align-items:center; gap:1em; padding:.65em .87em; flex-wrap:wrap }
 .alarm-title { display:flex; align-items:center; gap:.6em }
 .alarm-title>.icon { width:1.8em; height:1.8em }
@@ -803,13 +945,22 @@ button:not(:disabled):hover { filter:brightness(1.15) }
 
 .message { white-space:pre-line; width:100%; font-size:.84em; color:#d6e2e5 }
 .message:empty { display:none }
-.popup { margin:auto; max-width:min(36em,calc(100vw - 1.5em)); max-height:82dvh; overflow:auto; padding:1em; color:#e8f4f8; background:#0d202a; border:1px solid #4c6a78; border-radius:.8em }
+.popup { margin:auto; max-width:min(36em,calc(100vw - 1rem)); max-height:calc(100dvh - 1rem); overscroll-behavior:contain; overflow:auto; padding:1em; color:#e8f4f8; background:#0d202a; border:1px solid #4c6a78; border-radius:.8em }
 .popup::backdrop { background:#020a11ba }
 .popup>*+* { margin-top:.7em }
 .popup-head { display:flex; justify-content:space-between; align-items:center; gap:.65em }
 .extra-row { display:flex; width:100%; justify-content:space-between; align-items:center; min-height:2.55em; gap:.65em; padding:.35em .25em; border-bottom:1px solid var(--border) }
 .group-devices { padding:.5em .75em .65em; border:1px solid var(--border); border-radius:.5em }
 .group-devices label { display:flex; align-items:center; gap:.5em; padding:.35em 0 }
+@container (min-width:851px) and (max-width:1140px) {
+ .detail { padding:.68em; gap:.48em }
+ .detail-top { grid-template-columns:minmax(0,1.65fr) minmax(0,1fr) }
+ .device-heading h2 { font-size:1.31em }
+ .detail .state { font-size:1.17em }
+ .detail .row { font-size:.86em }
+ .metric { padding-inline:.15em }
+ .metric strong { font-size:1.04em }
+}
 @container(max-width:850px) {
  .card,.popup { font-size:var(--font-mobile,100%) }
  .upper { grid-template-columns:1fr }
@@ -817,10 +968,12 @@ button:not(:disabled):hover { filter:brightness(1.15) }
  .summary-cell.overall { grid-column:span 2 }
  .summary-cell:nth-child(3) { border-left:0 }
  .summary-cell { justify-content:flex-start; padding:.18em .55em }
- .summary-add { justify-content:flex-start; font-size:.85em; padding-inline:.5em }
- .tiles { grid-template-columns:repeat(var(--mobile-columns,1),minmax(0,1fr)) }
+ .summary-add { justify-content:flex-start; font-size:.85em; padding-inline:.5em; min-height:44px }
+ .tiles,.tiles.sparse { grid-template-columns:repeat(var(--mobile-columns,1),minmax(0,1fr)) }
+ .add { max-width:100%; flex-direction:row; min-height:44px }
+ .add strong { max-width:none }
  .marker,.room-label { left:var(--mx); top:var(--my) }
- .marker { width:clamp(24px,5cqw,42px) }
+ .marker { width:clamp(30px,5.8cqw,44px) }
  .marker-label { max-width:24cqw }
  .alarm-tools { margin-left:0 }
  .control,.icon-button { min-height:44px }
@@ -841,18 +994,28 @@ button:not(:disabled):hover { filter:brightness(1.15) }
  .summary-cell.overall .icon { width:1.65em; height:1.65em }
  .summary-device { width:1.5em }
  .detail,.all,.alarm { padding:.65em }
- .detail-top { grid-template-columns:minmax(0,1.2fr) minmax(0,.74fr) }
+ .detail-top { grid-template-columns:minmax(0,1.35fr) minmax(0,.75fr) }
+ .detail .row { font-size:.86em }
+ .detail .row-label { hyphens:auto }
+ .detail-heading { margin-bottom:.2em }
+ .device-photo { max-height:11em }
  .device-heading .device-symbol { display:none }
- .device-heading h2 { font-size:1.07em }
- .detail .state { font-size:1.02em }
+ .device-heading h2 { font-size:1.24em }
+ .detail .state { font-size:1.13em }
  .metric { min-height:4.5em; padding:.3em }
- .metrics { grid-template-columns:repeat(3,minmax(0,1fr)) }
+ .metrics { grid-template-columns:repeat(6,minmax(0,1fr)) }
+ .metrics > .metric:nth-child(-n+2) { grid-column:span 3 }
+ .air-purity { grid-column:span 4 }
+ .metrics > .metric:last-child { grid-column:span 2 }
  .tile { padding:.55em }
  .alarm { gap:.65em; align-items:start }
  .alarm-report { padding-left:.55em }
  .alarm-actions { flex:1 1 100% }
  .add-small { margin-left:auto }
- .row { flex-wrap:wrap }
+ .tile .row { flex-wrap:wrap }
+ .tile .reading { max-width:100% }
+ .alarm-actions .action-choice,.single-actions .action-choice { flex-basis:8.3em }
+ button.room-label::after { inset:-.62em -.34em }
  .room-label,.marker-label { font-size:clamp(9px,2.5cqw,12px) }
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important } }
@@ -918,6 +1081,7 @@ var Rauchmelder;
         previewStates = new Map();
         previewActive = false;
         previewPanel = '';
+        previewAir = 'unknown';
         previewExpanded = false;
         previewWindow;
         mobile = false;
@@ -950,6 +1114,7 @@ var Rauchmelder;
             this.closePreviewWindow();
             this.previewActive = false;
             this.previewPanel = '';
+            this.previewAir = 'unknown';
             this.previewExpanded = false;
             this.previewStates.clear();
         }
@@ -1422,6 +1587,13 @@ var Rauchmelder;
                 ], v => { room.device_id = v || undefined; this.save(); }), this.action('remove-room', 'Raum entfernen', () => { this.c.rooms = this.c.rooms.filter(item => item.id !== room.id); this.save(); }));
                 rooms.append(row);
             }
+            const standard = Rauchmelder.standardRooms().filter(room => !this.c.rooms.some(existing => existing.id === room.id || existing.name.trim().toLocaleLowerCase('de') === room.name.toLocaleLowerCase('de')));
+            const addStandard = this.action('add-standard-rooms', 'Standardräume übernehmen', () => {
+                this.c.rooms.push(...standard);
+                this.save();
+            }, !standard.length);
+            if (!this.c.house_image)
+                rooms.prepend(addStandard);
             return this.section('positions', 'Haus und Raumpositionen', this.field('Eigenes lokales Hausbild (optional)', 'house_image', this.c.house_image, v => {
                 if (v.trim() && !Rauchmelder.localImage(v.trim())) {
                     const input = this.root.querySelector('[data-input=house_image]');
@@ -1440,7 +1612,7 @@ var Rauchmelder;
         makePreview() {
             const preview = document.createElement('rauchmelder-card');
             preview.setConfig({ ...this.c, controls: false, panel_controls: false, show_alarm_panel: false, alarm_panel: undefined });
-            preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id, this.previewStates.get(device.id) ?? 'ok'])), this.previewPanel || undefined);
+            preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id, this.previewStates.get(device.id) ?? 'ok'])), this.previewPanel || undefined, this.previewAir);
             return preview;
         }
         closePreviewWindow() {
@@ -1528,14 +1700,22 @@ var Rauchmelder;
                 ...['disarmed', 'armed_away', 'armed_home', 'armed_night', 'pending', 'arming', 'triggered', 'unavailable', 'unknown']
                     .map(state => ({ key: state, name: Rauchmelder.panelNames[state] }))
             ], state => { this.previewPanel = state; this.draw(); });
+            const air = this.select('Luftreinheit simulieren', 'preview-air', this.previewAir, Object.entries(Rauchmelder.airGrades).map(([key, name]) => ({ key, name })), value => {
+                if (!Object.hasOwn(Rauchmelder.airGrades, value))
+                    return;
+                this.previewAir = value;
+                this.draw();
+            });
             const tools = Rauchmelder.el('div', 'tools');
             tools.append(this.action('expand-preview', 'Große Vorschau öffnen', () => this.openPreviewWindow()), this.action('reset-preview', 'Testzustände zurücksetzen', () => {
                 this.previewStates.clear();
                 this.previewPanel = '';
+                this.previewAir = 'unknown';
                 this.draw();
             }), this.action('stop-preview', 'Visuellen Test beenden', () => {
                 this.previewStates.clear();
                 this.previewPanel = '';
+                this.previewAir = 'unknown';
                 this.previewActive = false;
                 this.previewExpanded = false;
                 this.closePreviewWindow();
@@ -1547,7 +1727,7 @@ var Rauchmelder;
             frame.append(preview);
             if (this.previewExpanded)
                 tools.append(Rauchmelder.el('small', 'hint', 'Separates Fenster blockiert. Die Vorschau ist im Editor vergrößert.'));
-            area.append(banner, group, selectors, panel, tools, frame);
+            area.append(banner, group, selectors, panel, air, tools, frame);
             this.renderPreviewWindow();
             return area;
         }
@@ -1562,7 +1742,10 @@ var Rauchmelder;
             const form = Rauchmelder.el('div', 'form');
             const h = this.source;
             const devices = this.section('devices', 'Rauchmelder', this.action('add-device', 'Rauchmelder hinzufügen', () => this.addDevice()), ...this.c.devices.map((device, index) => this.deviceForm(device, index, h)));
-            const general = this.section('general', 'Allgemein', this.field('Titel', 'title', this.c.title, v => { this.c.title = v; this.save(); }), this.check('Statusanimationen anzeigen', 'animations', this.c.animations, v => { this.c.animations = v; this.save(); }));
+            const general = this.section('general', 'Allgemein', this.field('Titel', 'title', this.c.title, v => { this.c.title = v; this.save(); }), this.check('Statusanimationen anzeigen', 'animations', this.c.animations, v => { this.c.animations = v; this.save(); }), this.check('Luftqualitätsbewertung', 'air_quality_rating', this.c.air_quality_rating, v => {
+                this.c.air_quality_rating = v;
+                this.save();
+            }));
             const desktop = this.section('desktop', 'Darstellung Desktop', this.numeric('desktop_width', 'Maximale Breite (px)', 900, 3200), this.numeric('desktop_font', 'Schriftgröße (%)', 80, 150), this.numeric('desktop_tile_width', 'Kachelbreite (px)', 160, 320));
             const mobile = this.section('mobile', 'Darstellung Handy', this.numeric('mobile_font', 'Schriftgröße (%)', 80, 150), this.select('Kachelspalten', 'mobile_columns', String(this.c.mobile_columns), [{ key: '1', name: 'Eine Spalte' }, { key: '2', name: 'Zwei Spalten' }], v => {
                 this.c.mobile_columns = v === '2' ? 2 : 1;
@@ -1590,7 +1773,7 @@ var Rauchmelder;
 "use strict";
 var Rauchmelder;
 (function (Rauchmelder) {
-    const metricFields = ['temperature', 'humidity', 'aqi', 'eco2', 'illuminance'];
+    const demoAirIndex = { good: 25, medium: 75, poor: 240 };
     const rowIcons = { battery: 'battery', linkquality: 'signal', last_seen: 'clock' };
     const actionText = {
         pre_alarm: 'Voralarm auslösen', fire: 'Feueralarmsirene testen', burglar: 'Einbruchalarm auslösen',
@@ -1611,6 +1794,7 @@ var Rauchmelder;
         registry = new Rauchmelder.EntityRegistryView();
         preview;
         previewPanel;
+        previewAir;
         connectionEpoch = 0;
         disconnected = false;
         requests = new Map();
@@ -1627,7 +1811,7 @@ var Rauchmelder;
         ids = [];
         totals = Rauchmelder.summary(undefined, this.c);
         static getConfigElement() { return document.createElement('rauchmelder-card-editor'); }
-        static getStubConfig() { return { type: 'custom:rauchmelder-card', title: 'Rauchmelder-Zentrale', devices: [] }; }
+        static getStubConfig() { return { type: 'custom:rauchmelder-card', title: 'Rauchmelder-Zentrale', devices: [], rooms: Rauchmelder.standardRooms() }; }
         getCardSize() { return 9 + Math.ceil(this.c.devices.length / 5) * 2; }
         getGridOptions() { return { columns: 'full', rows: 'auto' }; }
         setConfig(raw) {
@@ -1643,9 +1827,14 @@ var Rauchmelder;
             if (this.isConnected)
                 this.loadRegistry();
         }
-        setVisualPreview(states, panel) {
+        setVisualPreview(states, panel, air = 'unknown') {
             this.preview = new Map(states);
             this.previewPanel = panel && Object.hasOwn(Rauchmelder.panelNames, panel) ? panel : undefined;
+            const index = air === 'unknown' ? undefined : demoAirIndex[air];
+            this.previewAir = index === undefined ? undefined : {
+                aqi: { state: String(index), attributes: {} },
+                eco2: { state: String(index * 10 + 500), attributes: { unit_of_measurement: 'ppm' } }
+            };
             this._h = undefined;
             this.registry.reset();
             this.requests.clear();
@@ -1696,7 +1885,8 @@ var Rauchmelder;
                     attributes?.options, attributes?.device_class, attributes?.supported_features, entry?.device_id, entry?.device_class,
                     entry?.original_device_class, entry?.translation_key, entry?.original_name, entry?.unique_id];
             });
-            const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities]);
+            const eco2Profiles = this.c.air_quality_rating ? this.c.devices.map(d => Rauchmelder.isTwinguardEco2(hass, d)) : [];
+            const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities, eco2Profiles]);
             if (!force && fingerprint === this.fingerprint)
                 return;
             this.fingerprint = fingerprint;
@@ -1714,6 +1904,12 @@ var Rauchmelder;
             return node;
         }
         value(d, f) { return Rauchmelder.display(Rauchmelder.get(this._h, d, f), f); }
+        airReading(d, field) {
+            return this.preview ? this.previewAir?.[field] : Rauchmelder.get(this._h, d, field);
+        }
+        airRating(d) {
+            return Rauchmelder.assessAirPurity(this.airReading(d, 'aqi'), this.airReading(d, 'eco2'), Rauchmelder.isTwinguardEco2(this.source, d));
+        }
         state(d) { return this.preview ? this.preview.get(d.id) ?? 'unknown' : Rauchmelder.status(this.source, d, this.c); }
         reachable(d) {
             const state = this.state(d);
@@ -1889,16 +2085,80 @@ var Rauchmelder;
             const row = clickable ? Rauchmelder.button('', () => this.more(source().entities[f]), 'row datum') : Rauchmelder.el('span', 'row');
             if (row instanceof HTMLButtonElement)
                 this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
-            row.append(Rauchmelder.icon(rowIcons[f]), Rauchmelder.el('span', 'row-label', Rauchmelder.fields[f]), this.text('span', 'reading', () => this.value(source(), f)));
+            const reading = Rauchmelder.el('span', 'reading');
+            if (f === 'last_seen') {
+                const relative = Rauchmelder.el('strong', 'relative-time'), exact = Rauchmelder.el('small', 'exact-time');
+                reading.append(relative, exact);
+                this.live.push(() => {
+                    const value = Rauchmelder.communicationTime(Rauchmelder.get(this._h, source(), f));
+                    relative.textContent = value?.relative ?? '—';
+                    exact.textContent = value?.exact ?? '';
+                });
+            }
+            else {
+                if (f === 'linkquality') {
+                    const bars = Rauchmelder.el('span', 'lqi-bars');
+                    bars.setAttribute('aria-hidden', 'true');
+                    for (let i = 0; i < 4; i++)
+                        bars.append(Rauchmelder.el('span'));
+                    this.live.push(() => {
+                        const level = Rauchmelder.linkBars(Rauchmelder.get(this._h, source(), f));
+                        bars.hidden = level === undefined;
+                        Array.from(bars.children).forEach((bar, i) => bar.classList.toggle('filled', i < (level ?? 0)));
+                    });
+                    reading.append(bars);
+                }
+                reading.append(this.text('span', '', () => this.value(source(), f)));
+            }
+            const label = f === 'linkquality' ? 'Signalqualität' : f === 'last_seen' ? 'Letzte Meldung' : Rauchmelder.fields[f];
+            row.append(Rauchmelder.icon(rowIcons[f]), Rauchmelder.el('span', 'row-label', label), reading);
             if (f === 'battery')
                 this.live.push(() => { row.classList.toggle('low', this.preview ? this.state(source()) === 'battery' : Rauchmelder.lowBattery(this._h, source(), this.c)); });
             return row;
         }
         metric(source, f) {
             const node = Rauchmelder.button('', () => this.more(source().entities[f]), 'metric');
-            node.append(Rauchmelder.icon(f), Rauchmelder.el('small', '', Rauchmelder.fields[f]), this.text('strong', '', () => this.value(source(), f)));
+            const label = f === 'humidity' ? 'Luft\u00adfeuchtigkeit' : Rauchmelder.fields[f];
+            node.append(Rauchmelder.icon(f), Rauchmelder.el('small', '', label), this.text('strong', '', () => this.value(source(), f)));
             this.live.push(() => { node.disabled = Boolean(this.preview) || !source().entities[f]; });
             return node;
+        }
+        airPurity(source) {
+            const tile = Rauchmelder.el('div', 'metric air-purity');
+            const heading = Rauchmelder.el('div', 'air-heading');
+            heading.append(Rauchmelder.icon('aqi'), Rauchmelder.el('strong', '', 'Luftreinheit'));
+            tile.append(heading);
+            const readings = Rauchmelder.el('div', 'air-readings');
+            for (const [field, label] of [['aqi', 'AQI'], ['eco2', 'eCO₂']]) {
+                const reading = Rauchmelder.button('', () => this.more(source().entities[field]), 'air-reading');
+                reading.dataset.airReading = field;
+                reading.append(Rauchmelder.el('small', '', label), this.text('strong', '', () => Rauchmelder.display(this.airReading(source(), field), field)));
+                if (field === 'eco2')
+                    reading.append(Rauchmelder.el('small', 'estimate', 'Schätzwert'));
+                this.live.push(() => { reading.disabled = Boolean(this.preview) || !source().entities[field]; });
+                readings.append(reading);
+            }
+            tile.append(readings);
+            if (this.c.air_quality_rating) {
+                const scale = Rauchmelder.el('div', 'air-scale');
+                scale.setAttribute('aria-hidden', 'true');
+                const marker = Rauchmelder.el('span', 'air-marker');
+                scale.append(marker);
+                const label = Rauchmelder.el('small', 'air-label');
+                tile.append(scale, label);
+                this.live.push(() => {
+                    const rating = this.airRating(source());
+                    tile.dataset.airGrade = rating.grade;
+                    if (label.textContent !== Rauchmelder.airGrades[rating.grade])
+                        label.textContent = Rauchmelder.airGrades[rating.grade];
+                    marker.hidden = rating.grade === 'unknown';
+                    if (rating.grade !== 'unknown')
+                        marker.style.setProperty('--air-position', rating.position * 100 + '%');
+                    else
+                        marker.style.removeProperty('--air-position');
+                });
+            }
+            return tile;
         }
         detail() {
             const box = Rauchmelder.el('section', 'panel detail');
@@ -1912,7 +2172,10 @@ var Rauchmelder;
             for (const f of ['smoke', 'alarm', 'sensitivity', 'heartbeat', 'pre_alarm', 'self_test']) {
                 const safeDetails = f !== 'alarm' && f !== 'self_test';
                 const row = safeDetails ? Rauchmelder.button('', () => { dialog.close(); this.more(source().entities[f]); }, 'extra-row') : Rauchmelder.el('div', 'extra-row');
-                row.append(Rauchmelder.el('span', '', Rauchmelder.fields[f]), this.text('strong', '', () => this.value(source(), f)));
+                const value = f === 'alarm'
+                    ? () => source().entities.alarm ? 'Befehlsentität' : 'Nicht zugeordnet'
+                    : () => this.value(source(), f);
+                row.append(Rauchmelder.el('span', '', Rauchmelder.fields[f]), this.text('strong', '', value));
                 if (row instanceof HTMLButtonElement)
                     this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
                 extra.append(row);
@@ -1923,28 +2186,29 @@ var Rauchmelder;
             dialog.append(selfTest);
             const open = Rauchmelder.button('', () => dialog.showModal(), 'control details-open');
             open.append(Rauchmelder.icon('settings'), document.createTextNode('Details & Einstellungen'));
+            const heading = Rauchmelder.el('div', 'detail-heading');
             const top = Rauchmelder.el('div', 'detail-top');
             const data = Rauchmelder.el('div', 'detail-data');
             const title = Rauchmelder.el('div', 'device-heading');
             const titleWords = Rauchmelder.el('div');
             titleWords.append(this.text('h2', '', () => source().name), Rauchmelder.el('small', '', 'Rauchwarnmelder'));
             title.append(Rauchmelder.photo(Rauchmelder.assets.ceiling, 'device-symbol'), titleWords);
+            heading.append(title, open);
             const report = Rauchmelder.el('div', 'detail-state');
             report.append(this.badge(source), this.connection(source));
             const siren = Rauchmelder.button('', () => this.more(source().entities.siren_state), 'siren-state');
             siren.append(this.text('span', '', () => 'Sirene laut Home Assistant · ' + this.sirenText(source())));
             this.live.push(() => { siren.disabled = Boolean(this.preview) || !source().entities.siren_state; });
             this.live.push(() => Rauchmelder.colored(box, this.state(source())));
-            data.append(title, report, siren, this.text('small', 'request-note', () => this.requestText(source())));
+            data.append(report, siren, this.text('small', 'request-note', () => this.requestText(source())));
             for (const f of ['battery', 'linkquality', 'last_seen'])
                 data.append(this.row(source, f, true));
             const product = Rauchmelder.el('div', 'product');
             product.append(Rauchmelder.photo(Rauchmelder.assets.detector, 'device-photo', 'Rauchwarnmelder von unten'));
             top.append(data, product);
             const metrics = Rauchmelder.el('div', 'metrics');
-            for (const f of metricFields)
-                metrics.append(this.metric(source, f));
-            box.append(top, metrics, open);
+            metrics.append(this.metric(source, 'temperature'), this.metric(source, 'humidity'), this.airPurity(source), this.metric(source, 'illuminance'));
+            box.append(heading, top, metrics);
             return box;
         }
         overviewTiles() {
@@ -1955,7 +2219,7 @@ var Rauchmelder;
             head.append(Rauchmelder.el('h2', '', 'Alle Rauchmelder'), this.text('span', 'count', () => this.totals.total + ' Melder'));
             if (!this.preview)
                 head.append(add);
-            const tiles = Rauchmelder.el('div', 'tiles');
+            const tiles = Rauchmelder.el('div', this.c.devices.length < 4 ? 'tiles sparse' : 'tiles');
             for (const d of this.c.devices) {
                 const source = () => d;
                 const tile = Rauchmelder.button('', () => this.choose(d), 'tile');
@@ -1973,7 +2237,16 @@ var Rauchmelder;
                 for (const f of ['temperature', 'humidity', 'aqi']) {
                     const reading = Rauchmelder.el('span');
                     reading.title = Rauchmelder.fields[f];
-                    reading.append(Rauchmelder.icon(f), this.text('span', '', () => this.value(d, f)));
+                    reading.append(Rauchmelder.icon(f), this.text('span', '', () => f === 'aqi' ? Rauchmelder.display(this.airReading(d, f), f) : this.value(d, f)));
+                    if (f === 'aqi') {
+                        reading.classList.add('tile-aqi');
+                        if (this.c.air_quality_rating)
+                            this.live.push(() => {
+                                const { grade } = this.airRating(d);
+                                reading.dataset.airGrade = grade;
+                                reading.title = Rauchmelder.fields[f] + ' – Luftreinheit: ' + Rauchmelder.airGrades[grade];
+                            });
+                    }
                     foot.append(reading);
                 }
                 tile.append(foot);
@@ -2312,7 +2585,7 @@ var Rauchmelder;
             style.textContent = Rauchmelder.css;
             const c = this.c;
             this.style.maxWidth = c.desktop_width + 'px';
-            this.style.setProperty('--font-desktop', c.desktop_font + '%');
+            this.style.setProperty('--font-desktop-scale', String(c.desktop_font / 100));
             this.style.setProperty('--font-mobile', c.mobile_font + '%');
             this.style.setProperty('--tile-width', c.desktop_tile_width + 'px');
             this.style.setProperty('--mobile-columns', String(c.mobile_columns));

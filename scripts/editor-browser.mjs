@@ -26,13 +26,14 @@ function mountEditor() {
       unique_id: deviceId + '_' + field, translation_key: field,
       original_name: field
     };
-    hass.states[id] = { entity_id: id, state: 'off', attributes: { friendly_name: id, ...attributes } };
+    hass.states[id] = { entity_id: id, state: field === 'alarm' ? 'unknown' : 'off', attributes: { friendly_name: id, ...attributes } };
   };
   device('demo-reg-full', 'Demo vollständiges Gerät');
   device('demo-reg-partial', 'Demo Teilprofil');
   for (const [domain, fields] of Object.entries(builtIn)) {
     for (const field of fields) {
-      const attrs = field === 'smoke' ? { device_class: 'smoke' } : {};
+      const attrs = field === 'smoke' ? { device_class: 'smoke' }
+        : field === 'alarm' ? { options: ['stop', 'fire', 'pre_alarm', 'burglar'] } : {};
       const full = field === 'temperature' ? 'sensor.demo_renamed_reading' : domain + '.demo_full_' + field;
       entity('demo-reg-full', full, field, attrs);
       if (field !== 'eco2') entity('demo-reg-partial', domain + '.demo_partial_' + field, field, attrs);
@@ -233,6 +234,44 @@ export async function testEditor(page) {
   assert.ok(narrow.focused && narrow.closed, 'Parent configuration echo keeps keyboard focus and Escape dismisses search');
   assert.equal(narrow.found, 1);
   assert.ok(narrow.width <= 390 && narrow.content <= narrow.width + 1, 'Editor fits a narrow dashboard');
+  const standard = await page.evaluate(() => {
+    const t = window.editorTest;
+    const editWith = config => {
+      t.editor.setConfig(config);
+      t.fill(t.get('[data-input=title]'), 'Demokarte');
+    };
+    const defaults = customElements.get('rauchmelder-card').getStubConfig();
+    const existing = {id:'demo-custom-room',name:'Schlafzimmer',x:31,y:32,mobile_x:43,mobile_y:44};
+    editWith({...t.config,rooms:[existing]});
+    const before = structuredClone(t.config.rooms);
+    t.action('add-standard-rooms');
+    const imported = structuredClone(t.config.rooms);
+    const finished = t.get('[data-action=add-standard-rooms]').disabled;
+    editWith({...t.config,rooms:[]});
+    const emptied = t.config.rooms.length;
+    editWith({...t.config,house_image:'/local/demo.webp'});
+    const custom = !t.root.querySelector('[data-action=add-standard-rooms]');
+    return {defaults,before,imported,finished,emptied,custom};
+  });
+  assert.equal(standard.defaults.devices.length,0);
+  assert.equal(standard.defaults.rooms.length,9);
+  assert.equal(standard.before.length,1);
+  assert.equal(standard.imported.length,9);
+  assert.deepEqual(standard.imported[0],standard.before[0],'existing room and positions stay intact');
+  assert.ok(standard.finished && standard.emptied===0 && standard.custom,'explicit template for the built-in house only');
+  const airPreference = await page.evaluate(() => {
+    const t = window.editorTest;
+    const check = () => t.get('[data-action=air_quality_rating]');
+    const defaultOn = check().checked;
+    check().click();
+    const saved = structuredClone(t.config);
+    t.editor.setConfig({...saved,air_quality_rating:true});
+    t.editor.setConfig(saved);
+    const restoredOff = !check().checked;
+    check().click();
+    return {defaultOn,saved:saved.air_quality_rating,restoredOff,reEnabled:t.config.air_quality_rating};
+  });
+  assert.deepEqual(airPreference,{defaultOn:true,saved:false,restoredOff:true,reEnabled:true});
   await page.evaluate(() => {
     window.editorTest.editor.remove();
     delete window.editorTest;

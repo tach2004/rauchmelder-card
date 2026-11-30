@@ -14,7 +14,8 @@ async function geometry(page) {
     const {card}=window.demo.current;
     const root=card.shadowRoot;
     const box=selector=>{
-      const rect=root.querySelector(selector).getBoundingClientRect();
+      const rect=root.querySelector(selector)?.getBoundingClientRect();
+      if (!rect) return null;
       return {left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom,width:rect.width,height:rect.height};
     };
     const host=window.demo.host;
@@ -22,30 +23,47 @@ async function geometry(page) {
       host:host.clientWidth, scroll:host.scrollWidth,
       card:box('.card'), house:box('.house'), detail:box('.detail'),
       metrics:root.querySelectorAll('.metric').length,
+      airTile:box('.air-purity'), temperatureTile:box('.metrics > .metric:first-child'),
       tiles:root.querySelectorAll('.tile').length, markers:root.querySelectorAll('.marker').length,
-      firstMarker:box('.marker'), headerFont:getComputedStyle(root.querySelector('h1')).fontSize,
+      firstMarker:box('.marker'), firstTile:box('.tile'), add:box('.add'),
+      lastTile:box('.tile:nth-last-child(2)'), headerFont:getComputedStyle(root.querySelector('h1')).fontSize,
       columns:getComputedStyle(root.querySelector('.tiles')).gridTemplateColumns,
     };
   });
 }
 
 async function testLayout(page) {
-  for(const width of [1280,1920,390,430]){
+  for(const width of [1920,1440,1280,1024,768,430,390,360]){
     await page.viewport(width);
-    for(const count of [1,4,7]){
+    for(const count of [0,1,2,4,6,7,10]){
       await mount(page,count);
       const g=await geometry(page);
-      assert.equal(g.tiles,count);assert.equal(g.markers,count);assert.equal(g.metrics,5);
+      assert.equal(g.tiles,count);assert.equal(g.markers,count);assert.equal(g.metrics,count ? 4 : 0);
       assert.ok(g.scroll<=g.host+1,'horizontal overflow at '+width);
       assert.ok(Math.abs(g.house.width/g.house.height - 1672/941)<0.08,'proportional house image');
-      if(width>430){
+      if(width>850){
         assert.ok(g.house.right<=g.detail.left+1,'desktop main panels are side by side');
         assert.ok(Math.abs(g.detail.width / g.house.width - 1)<0.25,'balanced desktop columns');
+        if(count) {
+          const ratio=g.airTile.width/g.temperatureTile.width;
+          assert.ok(ratio>=2 && ratio<2.2,'air tile spans two desktop tracks');
+        }
+        if(width>=1280 && count===4) assert.ok(g.detail.height/g.house.height<1.25,'comparable house and detail heights');
+        if(count===1 || count===2) assert.ok(g.firstTile.width<=320,'sparse desktop card width');
+        assert.ok(g.add.width<=230 && g.add.width>100,'compact desktop add tile');
+        if(count===10) assert.ok(g.lastTile.top>g.firstTile.top,'many desktop cards wrap');
       } else {
         assert.ok(g.detail.top>=g.house.bottom-1,'mobile main panels are stacked');
       }
     }
   }
+  const placeholders=await page.evaluate(()=>{
+    const {rooms}=customElements.get('rauchmelder-card').getStubConfig();
+    const {card}=window.demo.mountCard(0,{rooms});
+    const root=card.shadowRoot;
+    return [root.querySelectorAll('.room-label.empty-room').length,root.querySelectorAll('.marker').length];
+  });
+  assert.deepEqual(placeholders,[9,0],'default rooms are visible without simulating any detectors');
   await page.viewport(1920);
   await mount(page,4,{desktop_width:950,desktop_font:90});
   const small=await geometry(page);
@@ -57,6 +75,9 @@ async function testLayout(page) {
   await page.idle();
   const narrow=await geometry(page);
   assert.ok(narrow.detail.top>=narrow.house.bottom-1,'narrow Sections-style container on large desktop');
+  assert.ok(narrow.scroll<=narrow.host+1,'Sections card fits its container');
+  await mount(page,2,{desktop_tile_width:300});
+  assert.ok((await geometry(page)).firstTile.width>=299,'desktop tile width setting');
   for(const theme of ['light','dark']){
     await page.evaluate(theme=>{document.documentElement.className=theme;},theme);
     await page.viewport(390);
@@ -65,6 +86,31 @@ async function testLayout(page) {
     assert.ok(mobile.scroll<=mobile.host+1,'two-column compact overflow in '+theme);
     assert.equal(mobile.columns.trim().split(/\s+/).length,2,'compact tile columns');
   }
+}
+
+async function testLandscapeDialog(page) {
+  await page.viewport(844,390,true);
+  await mount(page,4,{mobile_columns:2,mobile_font:130,controls:true});
+  const g=await geometry(page);
+  assert.ok(g.detail.top>=g.house.bottom-1 && g.scroll<=g.host+1,'mobile landscape fits');
+  const dialog=await page.evaluate(()=>{
+    const {card}=window.demo.current;
+    const root=card.shadowRoot;
+    root.querySelector('.details-open').click();
+    const popup=root.querySelector('dialog[open]');
+    const footer=popup.querySelector('.device-test');
+    footer.scrollIntoView({block:'end'});
+    const bounds=popup.getBoundingClientRect();
+    const bottom=footer.getBoundingClientRect().bottom;
+    const button=footer.querySelector('button').getBoundingClientRect();
+    const visible=bottom<=bounds.bottom;
+    const close=popup.querySelector('.popup-head button');
+    close.scrollIntoView({block:'start'});
+    close.click();
+    return {visible, fits:bounds.top>=0 && bounds.bottom<=innerHeight && bounds.right<=innerWidth,
+      reachable:button.height>=44, closed:!popup.open};
+  });
+  assert.ok(dialog.visible && dialog.fits && dialog.reachable && dialog.closed,'dialog is reachable and dismissible in mobile landscape');
 }
 
 async function testSelection(page) {
@@ -152,6 +198,109 @@ async function testStates(page) {
     return [...root.querySelector('.marker').querySelectorAll('*'),root.querySelector('.marker')].every(el=>getComputedStyle(el).animationName==='none');
   }),'reduced motion suppresses marker animation');
   await page.media([]);
+}
+
+async function testAirPurity(page) {
+  for (const width of [1440,360]) {
+    await page.viewport(width);
+    await mount(page,1,{controls:true});
+    const result=await page.evaluate(()=>{
+      const {card,hass,config}=window.demo.current;
+      const {aqi,eco2,smoke}=config.devices[0].entities;
+      const root=card.shadowRoot;
+      const find=selector=>root.querySelector(selector);
+      const buttons=()=>[...root.querySelectorAll('[data-air-reading]')];
+      const paint=element=>getComputedStyle(element).color;
+      const snapshot=()=>{
+        const marker=find('.air-marker');
+        const scale=find('.air-scale');
+        const mark=marker?.getBoundingClientRect(), bar=scale?.getBoundingClientRect();
+        return {grade:find('.air-purity').dataset.airGrade,
+          label:find('.air-label')?.textContent,
+          marker:Boolean(marker && !marker.hidden),
+          position:marker && !marker.hidden ? (mark.left+mark.width/2-bar.left)/bar.width : null,
+          colors:[...buttons().map(btn=>paint(btn.querySelector('strong'))),
+            paint(find('.tile-aqi')),paint(find('.tile-aqi .icon'))],
+          values:buttons().map(btn=>btn.querySelector('strong').textContent),
+          animations:marker?.getAnimations().length ?? 0
+        };
+      };
+      const set=(index,ppm)=>{
+        hass.states[aqi].state=index;
+        hass.states[eco2].state=ppm;
+        card.hass=hass;
+        return snapshot();
+      };
+      const liveStatus=()=>[...root.querySelectorAll('.summary,.marker,.detail,.tile,.alarm-status')]
+        .map(node=>({
+          status:node.dataset.status,
+          color:getComputedStyle(node).getPropertyValue('--status').trim(),
+          border:getComputedStyle(node).borderTopColor,
+          animation:getComputedStyle(node).animationName
+        }));
+      const before=liveStatus();
+      const good=set('0','500');
+      const mediumStart=set('50','1000');
+      const mediumEnd=set('100','1500');
+      const poor=set('500','5500');
+      const after=liveStatus();
+      const alarms=find('[data-summary=alarms]').textContent;
+      const bounds=buttons().map(btn=>btn.getBoundingClientRect());
+      const separate=bounds[0].right<=bounds[1].left+1 && bounds.every(rect=>rect.height>=44);
+      const conflict=set('25','1500');
+      const fallback=set('unknown','1510');
+      delete hass.devices[config.devices[0].registry_id].model_id;
+      card.hass=hass;
+      const unverified=snapshot();
+      const invalid=set('501','5501');
+      const clicked=[];
+      card.addEventListener('hass-more-info',event=>clicked.push(event.detail.entityId));
+      buttons().forEach(btn=>btn.click());
+      set('101','1510');
+      hass.states[smoke].state='on';
+      card.hass=hass;
+      const realSmoke=find('.summary').dataset.status;
+      card.setConfig({...config,air_quality_rating:false});
+      const disabled=snapshot();
+      const hidden=!find('.air-scale') && !find('.air-label');
+      return {before,after,alarms,separate,good,mediumStart,mediumEnd,poor,conflict,fallback,unverified,invalid,
+        clicked,expectedIds:[aqi,eco2],realSmoke,disabled,hidden,calls:hass.calls.length};
+    });
+    assert.equal(result.good.grade,'good');
+    assert.equal(result.mediumStart.grade,'medium');
+    assert.equal(result.mediumEnd.grade,'medium');
+    assert.equal(result.poor.grade,'poor');
+    for (const [grade,label,rgb,position] of [
+      [result.good,'Gut','rgb(99, 237, 140)',0],
+      [result.mediumStart,'Mittel','rgb(234, 195, 75)',1/3],
+      [result.mediumEnd,'Mittel','rgb(234, 195, 75)',2/3],
+      [result.poor,'Schlecht','rgb(255, 80, 91)',1]
+    ]) {
+      assert.equal(grade.label,label);
+      assert.ok(grade.marker && Math.abs(grade.position-position)<0.001);
+      assert.ok(grade.colors.every(value=>value===rgb));
+      assert.equal(grade.animations,0);
+    }
+    assert.deepEqual(result.before,result.after,'air grades never alter smoke or siren styling');
+    assert.equal(result.alarms,'0');
+    assert.equal(result.realSmoke,'smoke');
+    assert.ok(result.separate);
+    assert.deepEqual(result.clicked,result.expectedIds);
+    assert.equal(result.conflict.grade,'unknown');
+    assert.equal(result.conflict.marker,false);
+    assert.deepEqual(result.conflict.values,['25','1.500 ppm']);
+    assert.deepEqual(result.fallback.values,['—','1.510 ppm']);
+    assert.equal(result.fallback.grade,'poor');
+    assert.equal(result.unverified.grade,'unknown');
+    assert.deepEqual(result.invalid.values,['—','—']);
+    assert.equal(result.invalid.marker,false);
+    assert.ok(result.hidden);
+    assert.equal(result.disabled.grade,undefined);
+    assert.deepEqual(result.disabled.values,['101','1.510 ppm']);
+    assert.deepEqual(result.disabled.colors.slice(0,2),['rgb(173, 230, 215)','rgb(173, 230, 215)']);
+    assert.equal(result.disabled.colors[3],'rgb(75, 220, 233)');
+    assert.equal(result.calls,0);
+  }
 }
 
 async function testActions(page){
@@ -249,9 +398,13 @@ async function testManualOptions(page) {
       const immediate=root.querySelector('.summary').dataset.status;
       const receipt=root.querySelector('.detail .request-note').textContent;
       const command=hass.calls[0];
-      return {prompt,count:hass.calls.length,command,immediate,receipt};
+      const selector=hass.states[entities.alarm];
+      return {prompt,count:hass.calls.length,command,immediate,receipt,
+        selectState:selector.state,options:selector.attributes.options};
     },option);
     assert.equal(outcome.count,1);
+    assert.equal(outcome.selectState,'unknown');
+    assert.deepEqual(outcome.options,['stop','pre_alarm','fire','burglar']);
     assert.match(outcome.prompt,/Ansteuern:/);
     assert.equal(outcome.command.data.option,option==='self_test' ? undefined : option);
     assert.equal(outcome.command.service,option==='self_test' ? 'turn_on' : 'select_option');
@@ -259,6 +412,20 @@ async function testManualOptions(page) {
     assert.equal(outcome.immediate,option==='stop' ? 'burglar' : 'ok','command receipt does not mutate reported state');
     if (option==='fire') assert.match(outcome.prompt,/Manueller Test/);
   }
+  await mount(page,2,{controls:true});
+  const options=['pre_alarm','fire','burglar','stop'];
+  const all=await page.evaluate(async options=>{
+    const {card,hass,config}=window.demo.current;
+    window.confirm=()=>true;
+    for (const option of options) {
+      card.shadowRoot.querySelector('.alarm [data-action='+option+']').click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+    }
+    return {calls:hass.calls,ids:config.devices.map(device=>device.entities.alarm)};
+  },options);
+  assert.deepEqual(all.calls,options.flatMap(option=>all.ids.map(entity_id=>({
+    domain:'select',service:'select_option',data:{entity_id,option}
+  }))));
   await mount(page,4,{controls:true});
   const group=await page.evaluate(async()=>{
     const {card,hass,config}=window.demo.current;
@@ -287,6 +454,71 @@ async function testManualOptions(page) {
   assert.match(group.message,/Übermittelt \(1\)/);
   assert.match(group.message,/Fehlgeschlagen \(1\)/);
   assert.match(group.message,/Übersprungen \(2\)/);
+}
+
+async function testCommandEntityLifecycle(page) {
+  await mount(page,1,{controls:true});
+  const result=await page.evaluate(async()=>{
+    const {card,hass,config}=window.demo.current;
+    const root=card.shadowRoot;
+    const {alarm,siren_state}=config.devices[0].entities;
+    const selector=hass.states[alarm];
+    const report=hass.states[siren_state];
+    root.querySelector('.details-open').click();
+    const details=root.querySelector('dialog[open]');
+    const label=[...details.querySelectorAll('.extra-row')].find(row=>row.textContent.includes('Alarmsteuerung'));
+    const detailsLabel=label?.textContent;
+    details.close();
+    window.confirm=()=>true;
+    root.querySelector('.single-open').click();
+    const fire=root.querySelector('.single-actions [data-action=fire]');
+    const status=()=>root.querySelector('.summary').dataset.status;
+    const publish=()=>{card.hass=hass;};
+    const traces=[];
+    const collect=()=>traces.push({
+      status:status(), online:root.querySelector('[data-summary=online]').textContent,
+      calls:hass.calls.length, fireAllowed:!fire.disabled
+    });
+    const click=async()=>{
+      fire.click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+      collect();
+    };
+
+    await click();
+    selector.state='fire';
+    publish();
+    collect();
+    report.state='fire';
+    publish();
+    collect();
+    selector.state='unknown';
+    publish();
+    collect();
+    const feedback=root.querySelector('dialog[open] .message').textContent;
+    const sirenLabel=root.querySelector('.siren-state').textContent;
+    const stopAllowed=!root.querySelector('.single-actions [data-action=stop]').disabled;
+    report.state='clear';
+    publish();
+    collect();
+    await click();
+    return {detailsLabel,traces,feedback,sirenLabel,stopAllowed,alarm,calls:hass.calls};
+  });
+  assert.match(result.detailsLabel,/Alarmsteuerung.*Befehlsentität/);
+  assert.deepEqual(result.traces,[
+    {status:'ok',online:'1 / 1',calls:1,fireAllowed:true},
+    {status:'ok',online:'1 / 1',calls:1,fireAllowed:true},
+    {status:'fire',online:'1 / 1',calls:1,fireAllowed:false},
+    {status:'fire',online:'1 / 1',calls:1,fireAllowed:false},
+    {status:'ok',online:'1 / 1',calls:1,fireAllowed:true},
+    {status:'ok',online:'1 / 1',calls:2,fireAllowed:true}
+  ]);
+  assert.match(result.feedback,/Übermittelt \(1\)[\s\S]*Fehlgeschlagen \(0\)/);
+  assert.match(result.sirenLabel,/Feueralarm/);
+  assert.ok(result.stopAllowed);
+  assert.deepEqual(result.calls,Array(2).fill({
+    domain:'select',service:'select_option',data:{entity_id:result.alarm,option:'fire'}
+  }));
 }
 
 async function testRegistryDuplicatesAndPanel(page) {
@@ -432,6 +664,37 @@ async function testVisualPreview(page) {
     assert.match(state.siren,/simuliert/);
     assert.equal(state.real,'smoke','real alarm stays visible and independent');
   }
+  for (const [grade,label] of [['unknown','Unbekannt'],['good','Gut'],['medium','Mittel'],['poor','Schlecht']]) {
+    const air=await page.evaluate(grade=>{
+      const t=window.statusPreview;
+      const field=t.root.querySelector('[data-input=preview-air]');
+      const live=t.config.devices[0].entities.aqi;
+      const original=t.hass.states[live].state;
+      field.value=grade;
+      field.dispatchEvent(new Event('change'));
+      const preview=t.root.querySelector('rauchmelder-card');
+      preview.hass=t.hass;
+      const shadow=preview.shadowRoot;
+      const buttons=[...shadow.querySelectorAll('[data-air-reading]')];
+      buttons.forEach(btn=>btn.click());
+      return {label:shadow.querySelector('.air-label').textContent,
+        marker:!shadow.querySelector('.air-marker').hidden,
+        grades:[...shadow.querySelectorAll('.air-purity,.tile-aqi')].map(node=>node.dataset.airGrade),
+        values:buttons.map(btn=>btn.querySelector('strong').textContent),
+        disabled:buttons.every(btn=>btn.disabled),
+        status:shadow.querySelector('.summary').dataset.status,
+        realSmoke:t.card.shadowRoot.querySelector('.summary').dataset.status,
+        preserved:t.hass.states[live].state===original};
+    },grade);
+    assert.equal(air.label,label);
+    assert.equal(air.marker,grade!=='unknown');
+    assert.deepEqual(air.grades,[grade,grade,grade]);
+    if (grade==='unknown') assert.deepEqual(air.values,['—','—']);
+    else assert.ok(air.values.every(value=>value!=='—'));
+    assert.ok(air.disabled && air.preserved);
+    assert.equal(air.status,'unknown');
+    assert.equal(air.realSmoke,'smoke');
+  }
   const combined=await page.evaluate(()=>{
     const t=window.statusPreview;
     const field=t.root.querySelector('[data-input=preview-'+t.config.devices[1].id+']');
@@ -453,15 +716,18 @@ async function testVisualPreview(page) {
     const disabled=action.disabled;
     updatedShadow.querySelector('dialog[open]').close();
     t.root.querySelector('[data-action=reset-preview]').click();
-    const reset=t.root.querySelector('rauchmelder-card').shadowRoot.querySelector('.summary').dataset.status;
+    const resetShadow=t.root.querySelector('rauchmelder-card').shadowRoot;
+    const reset=resetShadow.querySelector('.summary').dataset.status;
+    const resetAir=resetShadow.querySelector('.air-purity').dataset.airGrade;
     t.root.querySelector('[data-action=stop-preview]').click();
-    return {states,panelText,panelHasActions,disabled,reset,ended:!t.root.querySelector('rauchmelder-card'),changes:t.changes,native:t.native,calls:t.hass.calls.length};
+    return {states,panelText,panelHasActions,disabled,reset,resetAir,ended:!t.root.querySelector('rauchmelder-card'),changes:t.changes,native:t.native,calls:t.hass.calls.length};
   });
   assert.deepEqual(combined.states,['unknown','burglar']);
   assert.ok(combined.ended && combined.disabled);
   assert.match(combined.panelText,/Alarm ausgelöst.*simuliert/);
   assert.equal(combined.panelHasActions,false);
   assert.equal(combined.reset,'ok');
+  assert.equal(combined.resetAir,'unknown');
   assert.equal(combined.changes+combined.native+combined.calls,0);
 }
 
@@ -646,7 +912,7 @@ async function testPassiveLifecycle(page) {
   await mount(page,2,{controls:true});
   const result=await page.evaluate(async()=>{
     const {config,hass}=window.demo.current;
-    const original=window.setInterval;
+    const original=window.setInterval, clock=Date.now;
     const card=document.createElement('rauchmelder-card');
     let timer;
     window.setInterval=(callback, interval, ...args)=>{
@@ -682,15 +948,33 @@ async function testPassiveLifecycle(page) {
       card.hass={...hass,connected:true,connection:{connected:true}};
       card.remove();
       window.demo.host.append(card);
+      const timeInput=hass.states[config.devices[0].entities.last_seen];
+      timeInput.state=new Date(Date.now()-8.5*60000).toISOString();
+      hass.states[config.devices[0].entities.linkquality].state='200';
+      card.hass=hass;
+      const view=()=>card.shadowRoot.querySelector('.detail');
+      const beforeTick=view().querySelector('.relative-time').textContent;
+      const exact=view().querySelector('.exact-time').textContent;
+      const lqi=view().querySelectorAll('.lqi-bars .filled').length;
+      const nativeMore=[];
+      card.addEventListener('hass-more-info',event=>nativeMore.push(event.detail.entityId));
+      view().querySelector('.metric').click();
+      Date.now=()=>Date.parse(timeInput.state)+9*60000+1000;
       timer();
+      const afterTick=view().querySelector('.relative-time').textContent;
       await Promise.resolve();
-      return {calls:hass.calls.length,requests};
+      return {calls:hass.calls.length,requests,beforeTick,afterTick,exact,lqi,nativeMore};
     } finally {
       window.setInterval=original;
+      Date.now=clock;
     }
   });
   assert.equal(result.calls,0);
   assert.ok(result.requests.length>=2 && result.requests.every(request=>request==='config/entity_registry/list'));
+  assert.equal(result.beforeTick,'vor 8 Minuten');
+  assert.equal(result.afterTick,'vor 9 Minuten');
+  assert.ok(result.exact && result.lqi===4);
+  assert.deepEqual(result.nativeMore,['sensor.demo_1_temperature']);
 }
 
 async function testReconnectDoesNotResumeCommands(page) {
@@ -756,10 +1040,13 @@ async function testNativeAlarmPresentation(page) {
 
 export async function testCard(page) {
   await testLayout(page);
+  await testLandscapeDialog(page);
   await testSelection(page);
   await testStates(page);
+  await testAirPurity(page);
   await testActions(page);
   await testManualOptions(page);
+  await testCommandEntityLifecycle(page);
   await testRegistryDuplicatesAndPanel(page);
   await testEditorDuplicateChoice(page);
   await testVisualPreview(page);

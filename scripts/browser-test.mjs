@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {testEditor} from './editor-browser.mjs';
 import {testCard} from './card-browser.mjs';
@@ -23,25 +23,54 @@ const files = new Map([
   ['/', ['text/html; charset=utf-8', fixtureHtml]],
   ['/card.js', ['text/javascript', readFileSync('dist/rauchmelder-card.js')]],
   ['/fixture.js', ['text/javascript', readFileSync(new URL('./browser-fixture.mjs', import.meta.url))]],
+  ['/local/demo.webp', ['image/webp', readFileSync('src/assets/house-cutaway.webp')]],
 ]);
 const server = createServer((req, res) => {
   const entry = files.get(req.url);
   if (!entry) { res.writeHead(404).end(); return; }
   res.writeHead(200, {'Content-Type':entry[0]}).end(entry[1]);
 });
-const profile = mkdtempSync(join(tmpdir(), 'rauchmelder-test-'));
-let browser, socket;
+const browserProcesses = new Set();
+const profiles = [];
+let socket;
+
+async function startBrowser() {
+  const executables = process.env.CHROME_BIN ? [process.env.CHROME_BIN] :
+    ['google-chrome','chromium','chromium-browser'].filter(cmd =>
+      spawnSync(cmd,['--version'],{stdio:'ignore',timeout:3000}).status === 0);
+  assert.ok(executables.length, 'Chromium or Chrome required');
+  const failures = [];
+  for (const executable of executables) {
+    const profile = mkdtempSync(join(tmpdir(), 'rauchmelder-test-'));
+    profiles.push(profile);
+    const browser = spawn(executable,['--headless','--no-sandbox','--disable-background-networking','--disable-gpu',
+      '--disable-dev-shm-usage','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+    browserProcesses.add(browser);
+    let failure;
+    browser.once('error', error => { failure = error.code ?? 'spawn error'; });
+    browser.once('exit', (code, signal) => { failure = signal ?? 'exit '+code; });
+    const portFile = join(profile,'DevToolsActivePort');
+    for (let i=0; i<120 && !failure; i++) {
+      if (existsSync(portFile)) {
+        const port = Number(readFileSync(portFile,'utf8').split('\n')[0]);
+        if (Number.isInteger(port) && port>0 && port<=65535) {
+          console.log('Browser: '+basename(executable));
+          return port;
+        }
+      }
+      await delay(100);
+    }
+    failures.push(basename(executable)+': '+(failure ?? 'startup timeout'));
+    if (!failure) browser.kill();
+  }
+  assert.fail('Chromium startup failed ('+failures.join(', ')+')');
+}
+
 try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
-  const executable = process.env.CHROME_BIN || ['chromium','google-chrome','chromium-browser'].find(cmd => spawnSync(cmd,['--version'],{stdio:'ignore'}).status === 0);
-  assert.ok(executable, 'Chromium or Chrome required');
-  browser = spawn(executable,['--headless','--no-sandbox','--disable-background-networking','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
-  const portFile = join(profile,'DevToolsActivePort');
-  for (let i=0; i<100 && !existsSync(portFile); i++) await delay(100);
-  assert.ok(existsSync(portFile), 'Chromium startup failed');
-  const port = Number(readFileSync(portFile,'utf8').split('\n')[0]);
+  const port = await startBrowser();
   const targets = await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   socket = new WebSocket(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
   await once(socket, 'open');
@@ -77,7 +106,7 @@ try {
       return response.result.value;
     },
     async idle(){await this.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))));},
-    async viewport(width,height=1000){await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<=430});await this.idle();},
+    async viewport(width,height=1000,mobile=width<=430){await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile});await this.idle();},
     mouse(type,params){return send('Input.dispatchMouseEvent',{type,...params});},
     async media(features){await send('Emulation.setEmulatedMedia',{features});await this.idle();},
   };
@@ -105,13 +134,24 @@ try {
     mkdirSync(out,{recursive:true});
     await send('Emulation.setTimezoneOverride',{timezoneId:'UTC'});
     await page.media([{name:'prefers-reduced-motion',value:'reduce'}]);
-    for(const width of [1280,1440,1920,390,430]){
+    const capture=async(name,clip)=>{
+      const {data}=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip});
+      writeFileSync(join(out,name+'.png'),Buffer.from(data,'base64'));
+    };
+    for(const width of [1920,1440,1280,1024,768,430,390,360]){
       await page.viewport(width);
       await page.evaluate(async()=>{
         Date.now=()=>Date.UTC(2026,0,15,12,0,30);
         document.documentElement.className='dark';
         window.demo.host.style.cssText='';
-        const {card}=window.demo.mountCard(4);
+        const {rooms}=customElements.get('rauchmelder-card').getStubConfig();
+        const {devices}=window.demo.fixture(4).config;
+        for (const [index,roomIndex] of [0,1,4,7].entries()) {
+          const room=rooms[roomIndex], device=devices[index];
+          Object.assign(device,{name:room.name,x:room.x,y:room.y-13,mobile_x:room.mobile_x,mobile_y:room.mobile_y-13});
+          room.device_id=device.id;
+        }
+        const {card}=window.demo.mountCard(4,{devices,rooms});
         await Promise.all(Array.from(card.shadowRoot.images || card.shadowRoot.querySelectorAll('img'),img=>img.decode()));
         window.scrollTo(0,0);
       });
@@ -120,15 +160,25 @@ try {
         const box=window.demo.current.card.shadowRoot.querySelector('.card').getBoundingClientRect();
         return {x:Math.floor(box.x),y:Math.floor(box.y+window.scrollY),width:Math.ceil(box.width),height:Math.ceil(box.height),scale:1};
       });
-      const {data}=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:rect});
-      writeFileSync(join(out,'dashboard-'+width+'.png'),Buffer.from(data,'base64'));
+      await capture('dashboard-'+width,rect);
     }
+    await page.viewport(844,390,true);
+    await page.evaluate(()=>{
+      const {card}=window.demo.current;
+      card.shadowRoot.querySelector('.details-open').click();
+      window.scrollTo(0,0);
+    });
+    await page.idle();
+    await capture('details-handy-quer',{x:0,y:0,width:844,height:390,scale:1});
   }
   assert.deepEqual(problems,[], 'Browser errors or unexpected network traffic');
   console.log('Chromium: card and editor acceptance tests passed with synthetic data.');
 } finally {
   socket?.close();
-  if(browser && browser.exitCode===null){browser.kill();await delay(300);}
+  for (const browser of browserProcesses) {
+    if (browser.exitCode===null && browser.signalCode===null && !browser.killed) browser.kill();
+  }
+  if (browserProcesses.size) await delay(300);
   server.closeAllConnections();server.close();
-  rmSync(profile,{recursive:true,force:true,maxRetries:4,retryDelay:100});
+  for (const profile of profiles) rmSync(profile,{recursive:true,force:true,maxRetries:4,retryDelay:100});
 }
