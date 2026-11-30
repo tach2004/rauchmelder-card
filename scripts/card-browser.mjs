@@ -303,6 +303,78 @@ async function testAirPurity(page) {
   }
 }
 
+async function testBatteryAndSirenReports(page) {
+  for (const width of [1440,390]) {
+    await page.viewport(width);
+    await mount(page,2,{mobile_compact:true,battery_warning:10});
+    const result=await page.evaluate(()=>{
+      const {card,hass,config}=window.demo.current;
+      const root=card.shadowRoot;
+      const {battery,siren_state,smoke}=config.devices[0].entities;
+      const batteryRows=()=>[root.querySelector('.detail .battery-row'),root.querySelector('.tile .battery-row')];
+      const readings=[...['0','19','19.99','20','29','29.99','30','100','unknown','unavailable','101','0x15',null]].map(value=>{
+        if (value===null) delete hass.states[battery];
+        else hass.states[battery].state=value;
+        card.hass=hass;
+        return batteryRows().map(row=>{
+          const fill=row.querySelector('.battery-fill'), text=row.querySelector('.reading');
+          return {width:Number(fill.getAttribute('width')),hidden:fill.hasAttribute('hidden'),text:text.textContent,
+            colors:[getComputedStyle(row.querySelector('svg')).color,getComputedStyle(text).color],
+            visible:getComputedStyle(row).display!=='none'};
+        });
+      });
+      const siren=('clear pre_alarm fire burglar self_test silenced unknown unavailable unexpected'.split(' ')).map(state=>{
+        hass.states[siren_state].state=state;
+        card.hass=hass;
+        const rows=[root.querySelector('.siren-state'),root.querySelector('.tile-siren')];
+        return rows.map(row=>({status:row.dataset.status,label:row.querySelector('.siren-reading').textContent,
+          color:getComputedStyle(row.querySelector('.siren-reading')).color}));
+      });
+      hass.states[smoke].state='on';
+      hass.states[siren_state].state='silenced';
+      card.hass=hass;
+      const simultaneous=[root.querySelector('.summary').dataset.status,root.querySelector('.tile').dataset.status,
+        root.querySelector('.tile-siren').dataset.status,root.querySelector('.alarm-status').dataset.status];
+      const events=[];
+      card.addEventListener('hass-more-info',event=>events.push(event.detail.entityId));
+      root.querySelector('.siren-state').click();
+      delete config.devices[0].entities.siren_state;
+      card.setConfig(config);
+      const unassigned=root.querySelector('.siren-state');
+      return {readings,siren,simultaneous,events,expected:siren_state,
+        missing:unassigned.textContent,disabled:unassigned.disabled,calls:hass.calls.length};
+    });
+    const grades=[
+      [0,'0 %','rgb(255, 80, 91)'],[19,'19 %','rgb(255, 80, 91)'],[19.99,'20 %','rgb(255, 80, 91)'],
+      [20,'20 %','rgb(243, 212, 93)'],[29,'29 %','rgb(243, 212, 93)'],[29.99,'30 %','rgb(243, 212, 93)'],
+      [30,'30 %','rgb(99, 237, 140)'],[100,'100 %','rgb(99, 237, 140)'],
+      ...Array(5).fill([null,'—','rgb(162, 169, 176)'])
+    ];
+    for (const [i,[level,text,color]] of grades.entries()) {
+      for (const [tile,reading] of result.readings[i].entries()) {
+        assert.ok(Math.abs(reading.width-14*(level??0)/100)<0.0001);
+        assert.equal(reading.hidden,level===null);
+        assert.equal(reading.text,text);
+        assert.deepEqual(reading.colors,[color,color]);
+        if (width>430 || !tile || (level!==null && level<20)) assert.ok(reading.visible);
+      }
+    }
+    const modes=[
+      ['ok','Ruhe','rgb(91, 245, 139)'],['pre','Voralarm','rgb(255, 173, 66)'],
+      ['fire','Feueralarmsirene','rgb(255, 80, 91)'],['burglar','Einbruchalarm','rgb(191, 134, 255)'],
+      ['test','Selbsttest','rgb(85, 198, 255)'],['silenced','Stumm gemeldet','rgb(162, 169, 176)'],
+      ['unknown','Unbekannt','rgb(162, 169, 176)'],['offline','Nicht verfügbar','rgb(162, 169, 176)'],
+      ['unknown','Unbekannter Sirenenstatus','rgb(162, 169, 176)']
+    ];
+    assert.deepEqual(result.siren,modes.map(([status,label,color])=>Array(2).fill({status,label,color})));
+    assert.deepEqual(result.simultaneous,['smoke','smoke','silenced','silenced']);
+    assert.deepEqual(result.events,[result.expected]);
+    assert.match(result.missing,/Nicht zugeordnet/);
+    assert.ok(result.disabled);
+    assert.equal(result.calls,0);
+  }
+}
+
 async function testActions(page){
   await mount(page);
   assert.ok(await page.evaluate(()=>[...window.demo.current.card.shadowRoot.querySelectorAll('[data-action]')].filter(el=>['stop','self_test','burglar'].includes(el.dataset.action)).every(el=>el.disabled)),'controls disabled by default');
@@ -610,6 +682,70 @@ async function testEditorDuplicateChoice(page) {
   assert.ok(result.warning);
 }
 
+async function testPreviewNativeSelection(page) {
+  for (const width of [1280,390]) {
+    await page.viewport(width,900);
+    await mount(page,2,{controls:true});
+    await page.evaluate(()=>{
+      const {config,hass}=window.demo.current;
+      const editor=document.createElement('rauchmelder-card-editor');
+      editor.setConfig(config);
+      editor.hass=hass;
+      window.demo.host.append(editor);
+      const root=editor.shadowRoot;
+      root.querySelector('[data-section=visual-test]').open=true;
+      root.querySelector('[data-action=start-preview]').click();
+      root.querySelector('[data-section=visual-test]').open=true;
+      let changes=0, saves=0;
+      root.addEventListener('change',event=>{if(event.isTrusted)changes++;});
+      editor.addEventListener('config-changed',()=>saves++);
+      window.nativePreview={root,editor,hass,first:config.devices[0].id,get changes(){return changes;},get saves(){return saves;}};
+    });
+    const point=await page.evaluate(()=>{
+      const t=window.nativePreview;
+      const dropdown=t.root.querySelector('[data-input=preview-all]');
+      dropdown.scrollIntoView({block:'center'});
+      dropdown.addEventListener('pointerdown',event=>{if(event.isTrusted)t.pointer=event.pointerType;},{once:true});
+      const box=dropdown.getBoundingClientRect();
+      return {x:Math.round(box.left+box.width/2),y:Math.round(box.top+box.height/2)};
+    });
+    if (width>430) {
+      await page.mouse('mousePressed',{...point,button:'left',clickCount:1});
+      await page.mouse('mouseReleased',{...point,button:'left',clickCount:1});
+    } else {
+      await page.touch('touchStart',[point]);
+      await page.touch('touchEnd',[]);
+    }
+    await page.key('Escape','Escape',27);
+    assert.equal(await page.evaluate(()=>window.nativePreview.pointer),width>430 ? 'mouse' : 'touch');
+    const first=await page.evaluate(()=>window.nativePreview.first);
+    for (const [index,[field,key,code,number,value]] of [
+      ['all','v','KeyV',86,'pre'], [first,'r','KeyR',82,'smoke'],
+      ['panel','n','KeyN',78,'armed_night'], ['air','s','KeyS',83,'poor'], ['battery','5','Digit5',53,'50']
+    ].entries()) {
+      await page.evaluate(field=>{
+        const t=window.nativePreview;
+        t.dropdown=t.root.querySelector('[data-input="preview-'+field+'"]');
+        t.dropdown.focus();
+        if (t.root.activeElement!==t.dropdown) throw Error('Native selection could not receive focus');
+      },field);
+      await page.key(key,code,number);
+      const state=await page.evaluate(field=>{
+        const t=window.nativePreview;
+        t.editor.hass={...t.hass,entities:{...t.hass.entities}};
+        const current=t.root.querySelector('[data-input="preview-'+field+'"]');
+        return {selected:current.value,same:t.dropdown===current,focused:t.root.activeElement===current,
+          changes:t.changes,saves:t.saves,calls:t.hass.calls.length};
+      },field);
+      assert.deepEqual(state,{selected:value,same:true,focused:true,changes:index+1,saves:0,calls:0});
+    }
+    await page.key('Tab','Tab',9);
+    await page.idle();
+    assert.equal(await page.evaluate(()=>window.nativePreview.root.activeElement?.dataset.action),'expand-preview');
+    await page.evaluate(()=>{window.nativePreview.editor.remove();delete window.nativePreview;});
+  }
+}
+
 async function testVisualPreview(page) {
   await page.viewport(390,844);
   await mount(page,2,{controls:true});
@@ -656,11 +792,13 @@ async function testVisualPreview(page) {
       };
     },status);
     const rgb='rgb('+[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)).join(', ')+')';
-    assert.ok(state.states.every(value=>value===status),status+' propagates through the preview');
-    assert.ok(state.colors.every(value=>value===color),status+' computed color matches all components');
+    const siren = ['smoke','battery'].includes(status) ? 'ok' : status;
+    const sirenColor = siren === status ? color : '#5bf58b';
+    assert.deepEqual(state.states,[...Array(6).fill(status),siren]);
+    assert.deepEqual(state.colors,[...Array(6).fill(color),sirenColor]);
     assert.equal(state.iconColor,rgb);
     assert.equal(state.labelBorder,rgb);
-    assert.ok(state.pulses.every(value=>value===pulse),status+' animates the intended elements');
+    assert.deepEqual(state.pulses,[...Array(6).fill(pulse),status==='smoke' ? false : pulse]);
     assert.match(state.siren,/simuliert/);
     assert.equal(state.real,'smoke','real alarm stays visible and independent');
   }
@@ -695,6 +833,38 @@ async function testVisualPreview(page) {
     assert.equal(air.status,'unknown');
     assert.equal(air.realSmoke,'smoke');
   }
+  const batteries=await page.evaluate(()=>{
+    const t=window.statusPreview;
+    const before=JSON.stringify(t.hass.states);
+    const field=t.root.querySelector('[data-input=preview-battery]');
+    const shadow=t.root.querySelector('rauchmelder-card').shadowRoot;
+    const group=t.root.querySelector('[data-input=preview-all]');
+    const reports=['smoke','fire'].map(mode=>{
+      group.value=mode;
+      group.dispatchEvent(new Event('change'));
+      shadow.querySelector('.details-open').click();
+      const dialog=shadow.querySelector('dialog[open]');
+      const smoke=dialog.querySelector('.extra-row strong').textContent;
+      dialog.close();
+      return [smoke,shadow.querySelector('.siren-reading').textContent,shadow.querySelector('.summary').dataset.status];
+    });
+    group.value='unknown';
+    group.dispatchEvent(new Event('change'));
+    const results=[...field.options].map(option=>{
+      field.value=option.value;
+      field.dispatchEvent(new Event('change'));
+      const read=selector=>shadow.querySelector(selector).dataset.batteryGrade;
+      return [field.value,read('.detail .battery-row'),read('.tile .battery-row'),shadow.querySelector('.summary').dataset.status,
+        shadow.querySelector('.air-purity').dataset.airGrade];
+    });
+    return {results,reports,unchanged:JSON.stringify(t.hass.states)===before,calls:t.hass.calls.length};
+  });
+  assert.deepEqual(batteries.reports,[['Ein','Ruhe (simuliert)','smoke'],['Aus','Feueralarmsirene (simuliert)','fire']]);
+  assert.deepEqual(batteries.results,[
+    ['','unknown'],['100','normal'],['50','normal'],['30','normal'],['25','low'],['20','low'],['15','critical'],['5','critical'],['0','critical']
+  ].map(([value,grade])=>[value,grade,grade,'unknown','poor']));
+  assert.ok(batteries.unchanged);
+  assert.equal(batteries.calls,0);
   const combined=await page.evaluate(()=>{
     const t=window.statusPreview;
     const field=t.root.querySelector('[data-input=preview-'+t.config.devices[1].id+']');
@@ -719,8 +889,9 @@ async function testVisualPreview(page) {
     const resetShadow=t.root.querySelector('rauchmelder-card').shadowRoot;
     const reset=resetShadow.querySelector('.summary').dataset.status;
     const resetAir=resetShadow.querySelector('.air-purity').dataset.airGrade;
+    const resetBattery=resetShadow.querySelector('.battery-row').dataset.batteryGrade;
     t.root.querySelector('[data-action=stop-preview]').click();
-    return {states,panelText,panelHasActions,disabled,reset,resetAir,ended:!t.root.querySelector('rauchmelder-card'),changes:t.changes,native:t.native,calls:t.hass.calls.length};
+    return {states,panelText,panelHasActions,disabled,reset,resetAir,resetBattery,ended:!t.root.querySelector('rauchmelder-card'),changes:t.changes,native:t.native,calls:t.hass.calls.length};
   });
   assert.deepEqual(combined.states,['unknown','burglar']);
   assert.ok(combined.ended && combined.disabled);
@@ -728,6 +899,7 @@ async function testVisualPreview(page) {
   assert.equal(combined.panelHasActions,false);
   assert.equal(combined.reset,'ok');
   assert.equal(combined.resetAir,'unknown');
+  assert.equal(combined.resetBattery,'unknown');
   assert.equal(combined.changes+combined.native+combined.calls,0);
 }
 
@@ -759,12 +931,22 @@ async function testLargePreview(page) {
         const panel=root.querySelector('[data-input=preview-panel]');
         panel.value='armed_night';
         panel.dispatchEvent(new Event('change'));
-        const night=popup.document.querySelector('rauchmelder-card').shadowRoot.querySelector('.alarm-panel').textContent;
+        const popupCard=popup.document.querySelector('rauchmelder-card');
+        const night=popupCard.shadowRoot.querySelector('.alarm-panel').textContent;
+        const choose=(key,value)=>{
+          const field=root.querySelector('[data-input=preview-'+key+']');
+          field.value=value;
+          field.dispatchEvent(new Event('change'));
+        };
+        choose('all','fire');
+        choose('battery','25');
+        const popupBattery=popupCard.shadowRoot.querySelector('.battery-row').dataset.batteryGrade;
+        const popupSiren=popupCard.shadowRoot.querySelector('.siren-reading').textContent;
         hass.states[config.devices[0].entities.smoke].state='on';
         card.hass=hass;
         const real=card.shadowRoot.querySelector('.summary').dataset.status;
         root.querySelector('[data-action=stop-preview]').click();
-        return {badge,night,real,closed:popup.closed,calls:hass.calls.length};
+        return {badge,night,real,popupBattery,popupSiren,closed:popup.closed,calls:hass.calls.length};
       } finally {
         window.open=open;
         if (popup && !popup.closed) popup.close();
@@ -777,6 +959,8 @@ async function testLargePreview(page) {
       assert.match(result.badge,/VISUELLER TEST/);
       assert.match(result.night,/Nachtmodus.*simuliert/);
       assert.equal(result.real,'smoke');
+      assert.equal(result.popupBattery,'low');
+      assert.equal(result.popupSiren,'Feueralarmsirene (simuliert)');
       assert.ok(result.closed);
     }
   }
@@ -1039,11 +1223,13 @@ async function testNativeAlarmPresentation(page) {
 }
 
 export async function testCard(page) {
+  await testPreviewNativeSelection(page);
   await testLayout(page);
   await testLandscapeDialog(page);
   await testSelection(page);
   await testStates(page);
   await testAirPurity(page);
+  await testBatteryAndSirenReports(page);
   await testActions(page);
   await testManualOptions(page);
   await testCommandEntityLifecycle(page);

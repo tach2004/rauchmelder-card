@@ -103,7 +103,7 @@ namespace Rauchmelder {
   };
   export function previewLabel(state: Status) {
     if (state === 'ok') return 'Normalbetrieb';
-    if (state === 'smoke') return 'Rauch-/Feueralarm';
+    if (state === 'fire') return 'Feueralarmsirene (ohne Rauchmeldung)';
     return info[state].label;
   }
 
@@ -118,6 +118,28 @@ namespace Rauchmelder {
       case 'unavailable': return 'offline';
       default: return 'unknown';
     }
+  }
+
+  export function sirenReport(state: State | undefined, assigned: boolean) {
+    const status = sirenStatus(state);
+    const labels = {
+      clear:'Ruhe', pre_alarm:'Voralarm', fire:'Feueralarmsirene', burglar:'Einbruchalarm',
+      self_test:'Selbsttest', silenced:'Stumm gemeldet', unknown:'Unbekannt', unavailable:'Nicht verfügbar'
+    } as const;
+    const value = state?.state ?? 'unknown';
+    const label = Object.hasOwn(labels,value) ? labels[value as keyof typeof labels] : 'Unbekannter Sirenenstatus';
+    return assigned ? {status,label} : {status:'unknown' as const,label:'Nicht zugeordnet'};
+  }
+
+  export function simulatedReports(status: Status) {
+    const sirens: Record<Status,string> = {
+      ok:'clear', battery:'clear', smoke:'clear', fire:'fire', pre:'pre_alarm', burglar:'burglar',
+      test:'self_test', silenced:'silenced', offline:'unavailable', unknown:'unknown'
+    };
+    return {
+      smoke:{state:status === 'smoke' ? 'on' : status === 'offline' ? 'unavailable' : status === 'unknown' ? 'unknown' : 'off', attributes:{}},
+      siren:{state:sirens[status], attributes:{}}
+    };
   }
 
   export const domain = (field:Field) => field === 'smoke' ? 'binary_sensor'
@@ -192,9 +214,15 @@ namespace Rauchmelder {
     if (!known(state)) return;
     const unit = state.attributes.unit_of_measurement;
     if (unit && unit !== '%') return;
-    const level = Number(state.state);
-    if (Number.isFinite(level) && level >= 0 && level <= 100) return level;
+    const level = numericReading(state);
+    if (level !== undefined && level >= 0 && level <= 100) return level;
   }
+  export function batteryDisplay(state: State | undefined) {
+    const level = batteryLevel(state);
+    const grade = level === undefined ? 'unknown' : level < 20 ? 'critical' : level < 30 ? 'low' : 'normal';
+    return {level,grade,text:level === undefined ? '—' : integer.format(level) + ' %'};
+  }
+
   export function lowBattery(h:Hass|undefined, d:Device, c:Config) {
     const battery = batteryLevel(get(h,d,'battery'));
     return battery !== undefined && battery <= c.battery_warning;

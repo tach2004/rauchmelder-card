@@ -1,7 +1,7 @@
 namespace Rauchmelder {
   type DeviceSource = () => Device;
   const demoAirIndex: Record<Exclude<AirGrade,'unknown'>,number> = {good:25,medium:75,poor:240};
-  const rowIcons = { battery: 'battery', linkquality: 'signal', last_seen: 'clock' } as const;
+  const rowIcons = { linkquality: 'signal', last_seen: 'clock' } as const;
   const actionText: Record<Action, string> = {
     pre_alarm:'Voralarm auslösen', fire:'Feueralarmsirene testen', burglar:'Einbruchalarm auslösen',
     self_test:'Selbsttest starten', stop:'Sirene stoppen'
@@ -26,6 +26,7 @@ namespace Rauchmelder {
     private preview?: ReadonlyMap<string, Status>;
     private previewPanel?: string;
     private previewAir?: Record<AirField,State>;
+    private previewBattery?: State;
     private connectionEpoch = 0;
     private disconnected = false;
     private requests = new Map<string, Request>();
@@ -59,7 +60,8 @@ namespace Rauchmelder {
       this.build();
       if (this.isConnected) this.loadRegistry();
     }
-    setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string, air: AirGrade = 'unknown') {
+    setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string, air: AirGrade = 'unknown', battery?: number) {
+      const wasPreview = Boolean(this.preview), hadPanel = Boolean(this.previewPanel);
       this.preview = new Map(states);
       this.previewPanel = panel && Object.hasOwn(panelNames,panel) ? panel : undefined;
       const index = air === 'unknown' ? undefined : demoAirIndex[air];
@@ -67,10 +69,15 @@ namespace Rauchmelder {
         aqi:{state:String(index),attributes:{}},
         eco2:{state:String(index * 10 + 500),attributes:{unit_of_measurement:'ppm'}}
       };
-      this._h = undefined;
-      this.registry.reset();
-      this.requests.clear();
-      this.build();
+      this.previewBattery = battery === undefined ? undefined : {state:String(battery),attributes:{unit_of_measurement:'%'}};
+      if (!wasPreview || hadPanel !== Boolean(this.previewPanel)) {
+        this._h = undefined;
+        this.registry.reset();
+        this.requests.clear();
+        this.build();
+      } else {
+        this.refresh(true);
+      }
     }
 
     set hass(h: Hass) {
@@ -131,7 +138,10 @@ namespace Rauchmelder {
       });
       return node;
     }
-    private value(d: Device, f: Field) { return display(get(this._h, d, f), f); }
+    private value(d: Device, f: Field) {
+      const state = this.preview && f === 'smoke' ? simulatedReports(this.state(d)).smoke : get(this._h,d,f);
+      return display(state,f);
+    }
     private airReading(d: Device, field: AirField) {
       return this.preview ? this.previewAir?.[field] : get(this._h,d,field);
     }
@@ -153,13 +163,26 @@ namespace Rauchmelder {
       return label + ' · an Home Assistant übermittelt, Gerätewirkung unbestätigt';
     }
 
-    private sirenText(device: Device) {
-      if (!this.preview) return this.value(device,'siren_state');
-      const labels: Record<Status,string> = {
-        ok:'Ruhe', battery:'Ruhe', pre:'Voralarm', fire:'Feueralarmsirene', smoke:'Feueralarmsirene',
-        burglar:'Einbruchalarm', test:'Selbsttest', silenced:'Stumm gemeldet', offline:'Nicht erreichbar', unknown:'Unbekannt'
-      };
-      return labels[this.state(device)] + ' (simuliert)';
+    private sirenReport(device: Device) {
+      return this.preview
+        ? sirenReport(simulatedReports(this.state(device)).siren,true)
+        : sirenReport(get(this._h,device,'siren_state'),Boolean(device.entities.siren_state));
+    }
+
+    private sirenRow(source: DeviceSource, clickable: boolean) {
+      const row = clickable ? button('', () => this.more(source().entities.siren_state), 'siren-state')
+        : el('span','tile-siren');
+      const reading = el('span','siren-reading');
+      if (!clickable) row.append(icon('bell'));
+      row.append(document.createTextNode(clickable ? 'Sirenenstatus laut Home Assistant · ' : 'Sirene · '),reading);
+      row.title = 'Gemeldeter Sirenenstatus. Die physische Auslösung ist damit nicht bestätigt.';
+      this.live.push(() => {
+        const {status,label} = this.sirenReport(source());
+        colored(row,status);
+        reading.textContent = label + (this.preview ? ' (simuliert)' : '');
+        if (row instanceof HTMLButtonElement) row.disabled = Boolean(this.preview) || !source().entities.siren_state;
+      });
+      return row;
     }
     private choose(d: Device) { this.selected = d; this.refresh(true); }
 
@@ -302,6 +325,35 @@ namespace Rauchmelder {
       this.live.push(() => { tag.dataset.reach = this.reachable(source()); });
       return tag;
     }
+    private batteryRow(source: DeviceSource, clickable: boolean) {
+      const row = clickable ? button('', () => this.more(source().entities.battery), 'row datum battery-row')
+        : el('span','row battery-row');
+      const svg = icon('battery');
+      svg.firstElementChild?.setAttribute('d','M2 7h18v10H2zM22 10v4');
+      const fill = document.createElementNS(svg.namespaceURI,'rect');
+      fill.setAttribute('x','4');
+      fill.setAttribute('y','9');
+      fill.setAttribute('height','6');
+      fill.setAttribute('fill','currentColor');
+      fill.setAttribute('stroke','none');
+      fill.setAttribute('class','battery-fill');
+      svg.append(fill);
+      const reading = el('span','reading');
+      row.append(svg,el('span','row-label',fields.battery),reading);
+      this.live.push(() => {
+        const device = source();
+        const {level,grade,text} = batteryDisplay(this.preview ? this.previewBattery : get(this._h,device,'battery'));
+        fill.setAttribute('width',String(level === undefined ? 0 : 14 * level / 100));
+        fill.toggleAttribute('hidden',level === undefined);
+        row.dataset.batteryGrade = grade;
+        reading.textContent = text;
+        row.classList.toggle('low',grade === 'critical' ||
+          (this.preview ? this.state(device)==='battery' : lowBattery(this._h,device,this.c)));
+        if (row instanceof HTMLButtonElement) row.disabled = Boolean(this.preview) || !device.entities.battery;
+      });
+      return row;
+    }
+
     private row(source: DeviceSource, f: keyof typeof rowIcons, clickable: boolean) {
       const row = clickable ? button('', () => this.more(source().entities[f]), 'row datum') : el('span', 'row');
       if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
@@ -330,7 +382,6 @@ namespace Rauchmelder {
       }
       const label = f==='linkquality' ? 'Signalqualität' : f==='last_seen' ? 'Letzte Meldung' : fields[f];
       row.append(icon(rowIcons[f]),el('span','row-label',label),reading);
-      if (f === 'battery') this.live.push(() => { row.classList.toggle('low', this.preview ? this.state(source())==='battery' : lowBattery(this._h,source(),this.c)); });
       return row;
     }
     private metric(source: DeviceSource, f: 'temperature'|'humidity'|'illuminance') {
@@ -412,12 +463,9 @@ namespace Rauchmelder {
       heading.append(title,open);
       const report = el('div', 'detail-state');
       report.append(this.badge(source), this.connection(source));
-      const siren = button('', () => this.more(source().entities.siren_state), 'siren-state');
-      siren.append(this.text('span', '', () => 'Sirene laut Home Assistant · ' + this.sirenText(source())));
-      this.live.push(() => { siren.disabled = Boolean(this.preview) || !source().entities.siren_state; });
       this.live.push(() => colored(box,this.state(source())));
-      data.append(report, siren, this.text('small','request-note',() => this.requestText(source())));
-      for (const f of ['battery', 'linkquality', 'last_seen'] as const) data.append(this.row(source, f, true));
+      data.append(report,this.sirenRow(source,true),this.text('small','request-note',() => this.requestText(source())),
+        this.batteryRow(source,true),this.row(source,'linkquality',true),this.row(source,'last_seen',true));
       const product = el('div', 'product');
       product.append(photo(assets.detector, 'device-photo', 'Rauchwarnmelder von unten'));
       top.append(data, product);
@@ -444,12 +492,11 @@ namespace Rauchmelder {
         title.append(photo(assets.ceiling, 'device-symbol'), el('strong', '', d.name), icon('chevron'));
         const report = el('span', 'tile-status');
         report.append(this.badge(source), this.connection(source));
-        tile.append(title, report, this.text('small','request-note',() =>
-          get(this._h,d,'siren_state')?.state === 'silenced' && this.state(d) !== 'silenced' ? info.silenced.label : ''));
+        tile.append(title,report,this.sirenRow(source,false));
         tile.append(this.text('small','duplicate-note', () =>
           alreadyAssigned(this.source,this.c.devices,d,{smoke:d.entities.smoke,deviceId:d.registry_id})
             ? 'Doppelte Gerätezuordnung' : ''));
-        for (const f of ['battery', 'linkquality', 'last_seen'] as const) tile.append(this.row(source, f, false));
+        tile.append(this.batteryRow(source,false),this.row(source,'linkquality',false),this.row(source,'last_seen',false));
         const foot = el('span', 'tile-footer');
         for (const f of ['temperature', 'humidity', 'aqi'] as const) {
           const reading = el('span');
@@ -596,8 +643,8 @@ namespace Rauchmelder {
       const words = el('div');
       const siren = () => {
         const states = this.c.devices.map(device => {
-          if (this.preview) return this.state(device);
-          const reported = sirenStatus(get(this._h,device,'siren_state'));
+          const {status:reported} = this.sirenReport(device);
+          if (this.preview) return reported;
           if (['fire','pre','burglar','test','silenced'].includes(reported)) return reported;
           const connection = this.reachable(device);
           return connection === 'online' ? reported : connection;
