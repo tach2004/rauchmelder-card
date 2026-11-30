@@ -113,7 +113,10 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 [data-battery-grade=normal] { --battery-color:#63ed8c }
 [data-battery-grade=low] { --battery-color:#f3d45d }
 [data-battery-grade=critical] { --battery-color:#ff505b }
-.battery-row .icon,.battery-row .reading { color:var(--battery-color,#a2a9b0) }
+.battery-row .reading { white-space:nowrap }
+.battery-bar { display:inline-block; width:1.04em; height:.5em; margin-right:.36em; vertical-align:.05em;
+  border-radius:2px; box-shadow:inset 0 0 0 1px #a2a9b0; background:#465158; overflow:hidden }
+.battery-fill { display:block; height:100%; background:var(--battery-color,transparent) }
 .battery-fill[hidden] { display:none }
 .tile-siren { display:flex; align-items:center; gap:.3em; font-size:.8em; margin-bottom:.22em }
 .tile-siren .icon { width:1.14em; height:1.14em }

@@ -311,18 +311,25 @@ async function testBatteryAndSirenReports(page) {
       const {card,hass,config}=window.demo.current;
       const root=card.shadowRoot;
       const {battery,siren_state,smoke}=config.devices[0].entities;
+      const signal=()=>[...root.querySelectorAll('.detail .lqi-bars > span')].map(bar=>[bar.className,getComputedStyle(bar).backgroundColor]);
+      const lqiBefore=signal();
       const batteryRows=()=>[root.querySelector('.detail .battery-row'),root.querySelector('.tile .battery-row')];
       const readings=[...['0','19','19.99','20','29','29.99','30','100','unknown','unavailable','101','0x15',null]].map(value=>{
         if (value===null) delete hass.states[battery];
         else hass.states[battery].state=value;
         card.hass=hass;
         return batteryRows().map(row=>{
-          const fill=row.querySelector('.battery-fill'), text=row.querySelector('.reading');
-          return {width:Number(fill.getAttribute('width')),hidden:fill.hasAttribute('hidden'),text:text.textContent,
-            colors:[getComputedStyle(row.querySelector('svg')).color,getComputedStyle(text).color],
+          const fill=row.querySelector('.battery-fill'), text=row.querySelector('.battery-value');
+          const icon=row.firstElementChild, bar=fill.parentElement;
+          return {width:parseFloat(fill.style.width),actual:fill.getBoundingClientRect().width,track:bar.clientWidth,
+            hidden:fill.hidden,text:text.textContent,fillColor:getComputedStyle(fill).backgroundColor,
+            colors:[getComputedStyle(icon).color,getComputedStyle(text).color],neutral:getComputedStyle(row).color,
+            iconPath:icon.querySelector('path').getAttribute('d'),
+            ordered:bar.nextElementSibling===text && icon.nextElementSibling.textContent==='Batterie',
             visible:getComputedStyle(row).display!=='none'};
         });
       });
+      const lqiAfter=signal();
       const siren=('clear pre_alarm fire burglar self_test silenced unknown unavailable unexpected'.split(' ')).map(state=>{
         hass.states[siren_state].state=state;
         card.hass=hass;
@@ -341,24 +348,30 @@ async function testBatteryAndSirenReports(page) {
       delete config.devices[0].entities.siren_state;
       card.setConfig(config);
       const unassigned=root.querySelector('.siren-state');
-      return {readings,siren,simultaneous,events,expected:siren_state,
+      return {readings,lqiBefore,lqiAfter,siren,simultaneous,events,expected:siren_state,
         missing:unassigned.textContent,disabled:unassigned.disabled,calls:hass.calls.length};
     });
     const grades=[
       [0,'0 %','rgb(255, 80, 91)'],[19,'19 %','rgb(255, 80, 91)'],[19.99,'20 %','rgb(255, 80, 91)'],
       [20,'20 %','rgb(243, 212, 93)'],[29,'29 %','rgb(243, 212, 93)'],[29.99,'30 %','rgb(243, 212, 93)'],
       [30,'30 %','rgb(99, 237, 140)'],[100,'100 %','rgb(99, 237, 140)'],
-      ...Array(5).fill([null,'—','rgb(162, 169, 176)'])
+      ...Array(5).fill([null,'—','rgba(0, 0, 0, 0)'])
     ];
     for (const [i,[level,text,color]] of grades.entries()) {
       for (const [tile,reading] of result.readings[i].entries()) {
-        assert.ok(Math.abs(reading.width-14*(level??0)/100)<0.0001);
+        assert.equal(reading.width,level??0);
+        if (reading.visible) assert.ok(Math.abs(reading.actual-reading.track*(level??0)/100)<1);
         assert.equal(reading.hidden,level===null);
         assert.equal(reading.text,text);
-        assert.deepEqual(reading.colors,[color,color]);
+        assert.equal(reading.fillColor,color);
+        assert.deepEqual(reading.colors,[reading.neutral,reading.neutral]);
+        assert.equal(reading.iconPath,'M2 7h17v10H2z M22 10v4 M5 10v4m3-4v4m3-4v4m3-4v4');
+        assert.ok(reading.ordered);
         if (width>430 || !tile || (level!==null && level<20)) assert.ok(reading.visible);
       }
     }
+    assert.equal(result.lqiBefore.length,4);
+    assert.deepEqual(result.lqiAfter,result.lqiBefore);
     const modes=[
       ['ok','Ruhe','rgb(91, 245, 139)'],['pre','Voralarm','rgb(255, 173, 66)'],
       ['fire','Feueralarmsirene','rgb(255, 80, 91)'],['burglar','Einbruchalarm','rgb(191, 134, 255)'],
@@ -904,64 +917,187 @@ async function testVisualPreview(page) {
 }
 
 async function testLargePreview(page) {
-  for (const width of [1280,390]) {
-    await page.viewport(width);
-    await mount(page,2,{controls:true});
-    const result=await page.evaluate(()=>{
-      const {card,config,hass}=window.demo.current;
-      const editor=document.createElement('rauchmelder-card-editor');
-      editor.setConfig(config);
-      editor.hass=hass;
-      window.demo.host.append(editor);
-      const root=editor.shadowRoot;
-      root.querySelector('[data-section=visual-test]').open=true;
-      root.querySelector('[data-action=start-preview]').click();
-      const open=window.open;
-      let popup;
-      try {
-        // A same-origin blank browsing context with the large preview controls.
-        window.open=(...args)=>{popup=open.apply(window,args);return popup;};
-        root.querySelector('[data-action=expand-preview]').click();
-        if (!popup) {
-          // Browser popup controls can refuse an open. Verify the inline recovery.
-          const frame=root.querySelector('.preview-frame.expanded');
-          return {fallback:Boolean(frame?.querySelector('rauchmelder-card')),calls:hass.calls.length};
-        }
-        const badge=popup.document.querySelector('rauchmelder-card').shadowRoot.querySelector('.preview-warning').textContent;
-        const panel=root.querySelector('[data-input=preview-panel]');
-        panel.value='armed_night';
-        panel.dispatchEvent(new Event('change'));
-        const popupCard=popup.document.querySelector('rauchmelder-card');
-        const night=popupCard.shadowRoot.querySelector('.alarm-panel').textContent;
+  await page.viewport(1280);
+  await mount(page,2,{controls:true});
+  const point=await page.evaluate(()=>{
+    const {card,config,hass}=window.demo.current;
+    const editor=document.createElement('rauchmelder-card-editor');
+    editor.setConfig(config);
+    editor.hass=hass;
+    window.demo.host.append(editor);
+    const root=editor.shadowRoot;
+    root.querySelector('[data-section=visual-test]').open=true;
+    root.querySelector('[data-action=start-preview]').click();
+    root.querySelector('[data-section=visual-test]').open=true;
+    const oldOpen=window.open;
+    let popup;
+    window.open=(...args)=>{popup=oldOpen.apply(window,args);return popup;};
+    window.desktopPreviewTest={card,config,hass,editor,root,oldOpen,get popup(){return popup;}};
+    const expand=root.querySelector('[data-action=expand-preview]');
+    expand.scrollIntoView({block:'center'});
+    const rect=expand.getBoundingClientRect();
+    return {x:Math.round(rect.left+rect.width/2),y:Math.round(rect.top+rect.height/2)};
+  });
+  await page.mouse('mousePressed',{...point,button:'left',clickCount:1});
+  await page.mouse('mouseReleased',{...point,button:'left',clickCount:1});
+  const result=await page.evaluate(()=>{
+    const t=window.desktopPreviewTest;
+    const {card,hass,config,root,popup}=t;
+    try {
+      if (!popup) throw Error('Expected a desktop preview window');
+      const popupCard=popup.document.querySelector('rauchmelder-card');
+      const badge=popupCard.shadowRoot.querySelector('.preview-warning').textContent;
+      const choose=(key,value)=>{
+        const field=root.querySelector('[data-input=preview-'+key+']');
+        field.value=value;
+        field.dispatchEvent(new Event('change'));
+      };
+      choose('panel','armed_night');
+      const night=popupCard.shadowRoot.querySelector('.alarm-panel').textContent;
+      choose('all','fire');
+      choose('battery','25');
+      const popupBattery=popupCard.shadowRoot.querySelector('.battery-row').dataset.batteryGrade;
+      const popupSiren=popupCard.shadowRoot.querySelector('.siren-reading').textContent;
+      hass.states[config.devices[0].entities.smoke].state='on';
+      card.hass=hass;
+      const real=card.shadowRoot.querySelector('.summary').dataset.status;
+      root.querySelector('[data-action=stop-preview]').click();
+      return {badge,night,real,popupBattery,popupSiren,closed:popup.closed,calls:hass.calls.length};
+    } finally {
+      window.open=t.oldOpen;
+      t.editor.remove();
+      delete window.desktopPreviewTest;
+      if (popup && !popup.closed) popup.close();
+    }
+  });
+  assert.equal(result.calls,0);
+  assert.match(result.badge,/VISUELLER TEST/);
+  assert.match(result.night,/Nachtmodus.*simuliert/);
+  assert.equal(result.real,'smoke');
+  assert.equal(result.popupBattery,'low');
+  assert.equal(result.popupSiren,'Feueralarmsirene (simuliert)');
+  assert.ok(result.closed);
+}
+
+async function testLargePreviewDialog(page) {
+  for (const [width,height,mode] of [[1280,800,'blocked'],[1280,800,'failed'],[390,844,'mobile'],[932,430,'mobile']]) {
+    const mobile=mode==='mobile';
+    await page.viewport(width,height,mobile);
+    await page.touchEmulation(mobile);
+    await mount(page,4,{controls:true});
+    try {
+      await page.evaluate(mode=>{
+        const {config,hass}=window.demo.current;
+        const editor=document.createElement('rauchmelder-card-editor');
+        editor.setConfig(config);
+        editor.hass=hass;
+        window.demo.host.append(editor);
+        const root=editor.shadowRoot;
+        root.querySelector('[data-section=visual-test]').open=true;
+        root.querySelector('[data-action=start-preview]').click();
+        root.querySelector('[data-section=visual-test]').open=true;
+        const oldOpen=window.open;
+        let opens=0, failedClosed=false, configWrites=0, native=0;
+        window.open=()=>{
+          opens++;
+          if (mode==='failed') return {
+            location:{href:'about:blank'},document:null,closed:false,close(){failedClosed=true;}
+          };
+          return null;
+        };
+        editor.addEventListener('config-changed',()=>configWrites++);
+        editor.addEventListener('hass-more-info',()=>native++);
+        const field=key=>root.querySelector('[data-input="preview-'+key+'"]');
         const choose=(key,value)=>{
-          const field=root.querySelector('[data-input=preview-'+key+']');
-          field.value=value;
-          field.dispatchEvent(new Event('change'));
+          const input=field(key); input.value=value; input.dispatchEvent(new Event('change'));
         };
         choose('all','fire');
+        choose('panel','armed_night');
         choose('battery','25');
-        const popupBattery=popupCard.shadowRoot.querySelector('.battery-row').dataset.batteryGrade;
-        const popupSiren=popupCard.shadowRoot.querySelector('.siren-reading').textContent;
-        hass.states[config.devices[0].entities.smoke].state='on';
-        card.hass=hass;
-        const real=card.shadowRoot.querySelector('.summary').dataset.status;
-        root.querySelector('[data-action=stop-preview]').click();
-        return {badge,night,real,popupBattery,popupSiren,closed:popup.closed,calls:hass.calls.length};
-      } finally {
-        window.open=open;
-        if (popup && !popup.closed) popup.close();
+        choose('air','poor');
+        const expand=root.querySelector('[data-action=expand-preview]');
+        expand.scrollIntoView({block:'center'});
+        const beforeScroll=scrollY;
+        const before=JSON.stringify(hass.states);
+        expand.click();
+        const dialog=root.querySelector('dialog.large-preview[open]');
+        const controls=[...root.querySelectorAll('.visual-test select')];
+        window.dialogPreviewTest={root,editor,hass,oldOpen,dialog,field,choose,expand,before,beforeScroll,controls,
+          first:config.devices[0].id,get opens(){return opens;},get failedClosed(){return failedClosed;},
+          get configWrites(){return configWrites;},get native(){return native;}};
+      },mode);
+      const screen=await page.evaluate(()=>{
+        const t=window.dialogPreviewTest;
+        const dialog=t.dialog;
+        const pane=dialog.querySelector('.preview-scroll');
+        const close=dialog.querySelector('.preview-toolbar button');
+        const read=()=> {
+          const shadow=dialog.querySelector('rauchmelder-card').shadowRoot;
+          return {
+            states:[...shadow.querySelectorAll('.tile')].map(tile=>tile.dataset.status),
+            siren:shadow.querySelector('.siren-reading').textContent,
+            battery:shadow.querySelector('.battery-fill').style.width,
+            air:shadow.querySelector('.air-purity').dataset.airGrade,
+            panel:shadow.querySelector('.alarm-panel').textContent,
+            full:Boolean(shadow.querySelector('.house')&&shadow.querySelector('.alarm')),
+          };
+        };
+        const before=read();
+        t.choose(t.first,'smoke');
+        const after=read();
+        pane.scrollTop=pane.scrollHeight;
+        const bar=close.getBoundingClientRect(), box=dialog.getBoundingClientRect();
+        const toolbar=dialog.querySelector('.preview-toolbar').textContent;
+        return {before,after,toolbar,opens:t.opens,failedClosed:t.failedClosed,
+          width:box.width,height:box.height,winW:innerWidth,winH:innerHeight,
+          noHorizontal:pane.scrollWidth<=pane.clientWidth+1,
+          scrolls:pane.scrollTop>0,buttonVisible:bar.width>=44&&bar.top>=0&&bar.bottom<=innerHeight&&bar.right<=innerWidth};
+      });
+      assert.equal(screen.opens,mobile?0:1);
+      assert.equal(screen.failedClosed,mode==='failed');
+      assert.deepEqual(screen.before.states,Array(4).fill('fire'));
+      assert.deepEqual(screen.after.states,['smoke','fire','fire','fire']);
+      assert.match(screen.before.siren,/Feueralarmsirene/);
+      assert.match(screen.after.siren,/Ruhe/);
+      assert.equal(screen.after.battery,'25%');
+      assert.equal(screen.after.air,'poor');
+      assert.match(screen.after.panel,/Nachtmodus.*simuliert/);
+      assert.match(screen.toolbar,/VISUELLER TEST – KEIN ECHTER ALARM/);
+      assert.ok(screen.after.full&&screen.noHorizontal&&screen.scrolls&&screen.buttonVisible);
+      if (mobile) {
+        assert.ok(Math.abs(screen.width-screen.winW)<=1);
+        assert.ok(Math.abs(screen.height-screen.winH)<=1);
       }
-    });
-    assert.equal(result.calls,0);
-    if ('fallback' in result) {
-      assert.ok(result.fallback);
-    } else {
-      assert.match(result.badge,/VISUELLER TEST/);
-      assert.match(result.night,/Nachtmodus.*simuliert/);
-      assert.equal(result.real,'smoke');
-      assert.equal(result.popupBattery,'low');
-      assert.equal(result.popupSiren,'Feueralarmsirene (simuliert)');
-      assert.ok(result.closed);
+
+      if (mode==='blocked') await page.key('Escape','Escape',27);
+      else await page.evaluate(()=>window.dialogPreviewTest.dialog.querySelector('.preview-toolbar button').click());
+      await page.idle();
+      const reset=await page.evaluate(()=>{
+        const t=window.dialogPreviewTest;
+        const {root}=t;
+        const closed=!t.dialog.isConnected;
+        const focus=root.activeElement===t.expand;
+        const scroll=[t.beforeScroll,scrollY];
+        const retainedScroll=scroll[0]===scroll[1];
+        const sameFields=t.controls.every((field,i)=>field===root.querySelectorAll('.visual-test select')[i]);
+        t.expand.click();
+        const reopened=root.querySelector('.large-preview[open]');
+        const shadow=reopened.querySelector('rauchmelder-card').shadowRoot;
+        const retained=[shadow.querySelector('.summary').dataset.status,shadow.querySelector('.battery-fill').style.width,
+          shadow.querySelector('.air-purity').dataset.airGrade,shadow.querySelector('.alarm-panel').textContent];
+        root.querySelector('[data-action=stop-preview]').click();
+        return {closed,focus,retainedScroll,scroll,sameFields,retained,ended:!reopened.isConnected&&!root.querySelector('rauchmelder-card'),
+          safe:t.configWrites===0&&t.native===0&&t.hass.calls.length===0&&JSON.stringify(t.hass.states)===t.before};
+      });
+      assert.ok(reset.closed&&reset.focus&&reset.retainedScroll&&reset.sameFields&&reset.ended&&reset.safe,mode+': '+JSON.stringify(reset));
+      assert.deepEqual(reset.retained.slice(0,3),['smoke','25%','poor']);
+      assert.match(reset.retained[3],/Nachtmodus/);
+    } finally {
+      await page.evaluate(()=>{
+        const t=window.dialogPreviewTest;
+        if(t){window.open=t.oldOpen;t.editor.remove();delete window.dialogPreviewTest;}
+      });
+      await page.touchEmulation(false);
     }
   }
 }
@@ -1237,6 +1373,7 @@ export async function testCard(page) {
   await testEditorDuplicateChoice(page);
   await testVisualPreview(page);
   await testLargePreview(page);
+  await testLargePreviewDialog(page);
   await testTargetModesAndStop(page);
   await testStopAfterReload(page);
   await testStopGroupAndCommunication(page);

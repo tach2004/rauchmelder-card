@@ -16,7 +16,8 @@ namespace Rauchmelder {
     private previewBattery = '';
     private pendingRegistryDraw = false;
     private previewAir: AirGrade = 'unknown';
-    private previewExpanded = false;
+    private previewDialog?: HTMLDialogElement;
+    private dialogPreview?: Card;
     private previewWindow?: Window;
     private windowPreview?: Card;
     private mobile = false;
@@ -46,9 +47,8 @@ namespace Rauchmelder {
     connectedCallback() { this.loadRegistry(); this.draw(); }
     disconnectedCallback() {
       this.registry.reset();
-      this.closePreviewWindow();
+      this.closeLargePreview();
       this.previewActive = false;
-      this.previewExpanded = false;
       this.pendingRegistryDraw = false;
       this.resetPreview();
     }
@@ -496,9 +496,13 @@ namespace Rauchmelder {
 
     private makePreview() {
       const preview = document.createElement('rauchmelder-card') as Card;
+      this.configurePreview(preview);
+      return preview;
+    }
+
+    private configurePreview(preview: Card) {
       preview.setConfig({...this.c,controls:false,panel_controls:false,show_alarm_panel:false,alarm_panel:undefined});
       this.applyPreview(preview);
-      return preview;
     }
 
     private applyPreview(preview: Card) {
@@ -509,6 +513,7 @@ namespace Rauchmelder {
     private updatePreviews(area: HTMLElement) {
       const preview = area.querySelector<Card>('rauchmelder-card');
       if (preview) this.applyPreview(preview);
+      if (this.dialogPreview) this.applyPreview(this.dialogPreview);
       if (this.windowPreview && this.previewWindow && !this.previewWindow.closed) this.applyPreview(this.windowPreview);
     }
 
@@ -521,24 +526,31 @@ namespace Rauchmelder {
     }
 
     private closePreviewWindow() {
-      this.previewWindow?.close();
+      const target = this.previewWindow;
       this.previewWindow = undefined;
       this.windowPreview = undefined;
+      try {
+        target?.close();
+      } catch {
+        // The browsing context may no longer be accessible to the editor.
+      }
+    }
+
+    private closeLargePreview() {
+      this.closePreviewWindow();
+      const dialog = this.previewDialog;
+      this.previewDialog = undefined;
+      this.dialogPreview = undefined;
+      dialog?.close();
+      dialog?.remove();
     }
 
     private renderPreviewWindow() {
-      this.windowPreview = undefined;
       const target = this.previewWindow;
-      if (!target || target.closed) return;
+      if (!target || target.closed || target.location.href !== 'about:blank') return false;
       // The separate view is created locally so the live dashboard stays in its own window.
-      let doc: Document;
-      try {
-        if (target.location.href !== 'about:blank') { this.previewWindow = undefined; return; }
-        doc = target.document;
-      } catch {
-        this.previewWindow = undefined;
-        return;
-      }
+      const doc = target.document;
+      if (!doc?.body || !doc.head) return false;
       doc.title = 'Visueller Statustest';
       doc.documentElement.lang = 'de';
       doc.body.style.cssText = 'margin:0;padding:8px;background:#030d14;color:#f1f7fa;color-scheme:dark';
@@ -555,21 +567,63 @@ namespace Rauchmelder {
       close.addEventListener('click',() => this.closePreviewWindow());
       doc.body.replaceChildren(close,preview);
       this.windowPreview = preview;
+      return !target.closed && preview.isConnected;
     }
 
-    private openPreviewWindow() {
-      if (this.previewWindow && !this.previewWindow.closed) {
-        this.previewWindow.focus();
-        return;
+    private openLargePreview() {
+      if (this.previewDialog?.open) return;
+      if (!window.matchMedia(mobilePreviewQuery).matches) {
+        try {
+          if (this.previewWindow && !this.previewWindow.closed && this.windowPreview?.isConnected &&
+              this.previewWindow.location.href === 'about:blank') {
+            this.previewWindow.focus();
+            return;
+          }
+          this.closePreviewWindow();
+          this.previewWindow = window.open('about:blank','_blank','popup,width=1280,height=900') ?? undefined;
+          if (this.previewWindow) {
+            this.previewWindow.opener = null;
+            if (this.renderPreviewWindow()) return;
+          }
+        } catch {
+          // A blocked or inaccessible browsing context falls back to the editor dialog.
+        }
       }
-      this.previewWindow = window.open('about:blank','_blank','popup,width=1280,height=900') ?? undefined;
-      if (this.previewWindow) {
-        this.previewWindow.opener = null;
-        this.renderPreviewWindow();
-      } else {
-        this.previewExpanded = true;
-        this.draw();
+      this.closePreviewWindow();
+
+      const dialog = el('dialog','large-preview');
+      const toolbar = el('div','preview-toolbar');
+      const close = button('×',() => dialog.close());
+      close.autofocus = true;
+      close.setAttribute('aria-label','Große Vorschau schließen');
+      dialog.setAttribute('aria-label','Große Vorschau des visuellen Statustests');
+      toolbar.append(el('strong','','VISUELLER TEST – KEIN ECHTER ALARM'),close);
+      const content = el('div','preview-scroll');
+      const preview = this.makePreview();
+      content.append(preview);
+      dialog.append(toolbar,content);
+      this.previewDialog = dialog;
+      this.dialogPreview = preview;
+      const expand = () => this.root.querySelector<HTMLButtonElement>('[data-action=expand-preview]');
+      const opener = expand();
+      const scrollable = new Set<Element>();
+      const viewport = this.ownerDocument.scrollingElement;
+      if (viewport) scrollable.add(viewport);
+      for (let node: Node | null = opener; node; node = node instanceof ShadowRoot ? node.host : node.parentNode) {
+        if (node instanceof Element && (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth)) {
+          scrollable.add(node);
+        }
       }
+      const scroll = [...scrollable].map(node => ({node,top:node.scrollTop,left:node.scrollLeft}));
+      dialog.addEventListener('close',() => {
+        if (this.previewDialog !== dialog) return;
+        this.closeLargePreview();
+        expand()?.focus({preventScroll:true});
+        for (const {node,top,left} of scroll) node.scrollTo({top,left,behavior:'instant'});
+      });
+      opener?.focus({preventScroll:true});
+      this.root.append(dialog);
+      dialog.showModal();
     }
 
     private visualTest() {
@@ -637,7 +691,7 @@ namespace Rauchmelder {
         });
       const tools = el('div','tools');
       tools.append(
-        this.action('expand-preview','Große Vorschau öffnen', () => this.openPreviewWindow()),
+        this.action('expand-preview','Große Vorschau öffnen', () => this.openLargePreview()),
         this.action('reset-preview','Testzustände zurücksetzen', () => {
           this.resetPreview();
           this.draw();
@@ -645,18 +699,15 @@ namespace Rauchmelder {
         this.action('stop-preview','Visuellen Test beenden', () => {
           this.resetPreview();
           this.previewActive = false;
-          this.previewExpanded = false;
-          this.closePreviewWindow();
+          this.closeLargePreview();
           this.draw();
           this.root.querySelector<HTMLElement>('[data-action=start-preview]')?.focus();
         })
       );
-      const frame = el('div',this.previewExpanded ? 'preview-frame expanded' : 'preview-frame');
+      const frame = el('div','preview-frame');
       const preview = this.makePreview();
       frame.append(preview);
-      if (this.previewExpanded) tools.append(el('small','hint','Separates Fenster blockiert. Die Vorschau ist im Editor vergrößert.'));
       area.append(banner,group,selectors,panel,air,battery,tools,frame);
-      this.renderPreviewWindow();
       return area;
     }
 
@@ -666,7 +717,6 @@ namespace Rauchmelder {
       const active = this.root.activeElement as HTMLElement | null;
       const focusControls = 'input,button,select,summary';
       const focusIndex = active ? Array.from(this.root.querySelectorAll(focusControls)).indexOf(active) : -1;
-      const style = el('style'); style.textContent = editorCss;
       const form = el('div','form');
       const h = this.source;
       const devices = this.section('devices','Rauchmelder',
@@ -706,9 +756,17 @@ namespace Rauchmelder {
         ...this.c.devices.map(device=>this.check(device.name + ' in Sammelbefehle einbeziehen','group-enabled',
           device.group_enabled !== false,v=>{device.group_enabled=v;this.save();})));
       form.append(devices,general,desktop,mobile,this.positions(),thresholds,alarm,visual);
-      this.root.replaceChildren(style,form);
+      const previousForm = this.root.querySelector('.form');
+      if (previousForm) previousForm.replaceWith(form);
+      else {
+        const style = el('style');
+        style.textContent = editorCss;
+        this.root.prepend(style,form);
+      }
+      if (this.dialogPreview) this.configurePreview(this.dialogPreview);
+      if (this.windowPreview && this.previewWindow && !this.previewWindow.closed) this.configurePreview(this.windowPreview);
       const next = this.root.querySelectorAll<HTMLElement>(focusControls)[focusIndex];
-      if (active && next && next.tagName === active.tagName &&
+      if (active && !active.isConnected && next && next.tagName === active.tagName &&
           next.dataset.input === active.dataset.input && next.dataset.picker === active.dataset.picker &&
           next.dataset.action === active.dataset.action) {
         this.restoringFocus=true;
