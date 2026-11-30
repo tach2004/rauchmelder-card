@@ -11,8 +11,8 @@ const git = args => execFileSync('git', args, {
 const allow = /^(?:\.gitignore|\.gitattributes|AGENTS\.md|SPEC\.md|README\.md|LICENSE|SECURITY\.md|package(?:-lock)?\.json|tsconfig\.json|hacs\.json|src\/[a-z-]+\.ts|dist\/rauchmelder-card\.js|scripts\/[a-z-]+\.mjs|tests\/[a-z.-]+\.mjs|docs\/[a-z-]+\.md|examples\/[a-z-]+\.yaml|\.github\/workflows\/[a-z-]+\.yml)$/;
 const artworkByPath = new Map(artwork.map(item => [item.path, item]));
 const screenshotPath = 'docs/dashboard.png';
-const screenshotDigest = 'f0823a1906970dd5eaa197eac26e785e1683b843a19a8b298fbf0d08457d606a';
-const historicalScreenshotDigests = new Set(['9102e0048c1230cdd093328a4e6ab4b2de4fc5940adf0f8193880969d851d42f']);
+const screenshotDigest = '827e867599228b55d40103bb79d8bf9e41796640ed2332fceb387e688942c793';
+const historicalScreenshotDigests = new Set(['f0823a1906970dd5eaa197eac26e785e1683b843a19a8b298fbf0d08457d606a', '9102e0048c1230cdd093328a4e6ab4b2de4fc5940adf0f8193880969d851d42f']);
 
 function allowedPath(path) {
   return allow.test(path) || artworkByPath.has(path) || path === screenshotPath;
