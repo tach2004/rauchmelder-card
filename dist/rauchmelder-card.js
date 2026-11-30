@@ -171,7 +171,8 @@ var Rauchmelder;
         return {
             type: 'custom:rauchmelder-card', title: typeof raw.title === 'string' ? raw.title : 'Rauchmelder-Zentrale',
             house_image: localImage(raw.house_image), devices, rooms, controls: raw.controls === true,
-            animations: raw.animations !== false, battery_warning: bounded(raw.battery_warning, 0, 100, 20),
+            animations: raw.animations !== false, air_quality_rating: raw.air_quality_rating !== false,
+            battery_warning: bounded(raw.battery_warning, 0, 100, 20),
             max_age_minutes: bounded(raw.max_age_minutes, 0, 10080, 1500), panel_controls: raw.panel_controls === true, show_alarm_panel: raw.show_alarm_panel !== false,
             desktop_width: bounded(raw.desktop_width, 900, 3200, 1400), desktop_font: bounded(raw.desktop_font, 80, 150, 100),
             desktop_tile_width: bounded(raw.desktop_tile_width, 160, 320, 205), mobile_font: bounded(raw.mobile_font, 80, 150, 100),
@@ -358,6 +359,50 @@ var Rauchmelder;
         const value = Number(s.state);
         return Number.isFinite(value) ? value : undefined;
     }
+    Rauchmelder.airGrades = { good: 'Gut', medium: 'Mittel', poor: 'Schlecht', unknown: 'Unbekannt' };
+    function airNumber(state, field) {
+        const unit = state.attributes.unit_of_measurement;
+        if (unit && (typeof unit !== 'string' || unit.trim().toLowerCase() !== (field === 'aqi' ? 'aqi' : 'ppm')))
+            return;
+        const n = numericReading(state);
+        const [min, max] = field === 'aqi' ? [0, 500] : [500, 5500];
+        if (n !== undefined && n >= min && n <= max)
+            return n;
+    }
+    function isTwinguardEco2(h, d) {
+        const target = d.entities.eco2;
+        if (!h || !target || !matchesField(h, target, 'eco2'))
+            return false;
+        const entry = h.entities?.[target];
+        const owner = entry?.device_id;
+        if (entry?.platform !== 'mqtt' || !owner || owner !== h.entities?.[d.entities.smoke || '']?.device_id ||
+            (d.registry_id && owner !== d.registry_id))
+            return false;
+        const device = h.devices?.[owner];
+        return device?.model_id === '8750001213' || (!device?.model_id &&
+            (device?.model === '8750001213' || (device?.manufacturer === 'Bosch' &&
+                ['Twinguard', 'Twinguard (8750001213)'].includes(device.model || ''))));
+    }
+    Rauchmelder.isTwinguardEco2 = isTwinguardEco2;
+    function assessAirPurity(aqi, eco2, verifiedEco2 = false) {
+        const index = Rauchmelder.known(aqi) ? airNumber(aqi, 'aqi') : undefined;
+        const equivalent = Rauchmelder.known(eco2) ? airNumber(eco2, 'eco2') : undefined;
+        const invalid = (state, value) => state && value === undefined && !['unknown', 'unavailable'].includes(state.state);
+        if (invalid(aqi, index) || invalid(eco2, equivalent))
+            return { grade: 'unknown' };
+        if (index !== undefined && equivalent !== undefined && Math.abs(index * 10 + 500 - equivalent) > 0.5) {
+            return { grade: 'unknown' };
+        }
+        const n = index ?? (verifiedEco2 && equivalent !== undefined ? (equivalent - 500) / 10 : undefined);
+        if (n === undefined)
+            return { grade: 'unknown' };
+        if (n < 50)
+            return { grade: 'good', position: n / 50 / 3 };
+        if (n <= 100)
+            return { grade: 'medium', position: (1 + (n - 50) / 50) / 3 };
+        return { grade: 'poor', position: (2 + (n - 100) / 400) / 3 };
+    }
+    Rauchmelder.assessAirPurity = assessAirPurity;
     function linkBars(s) {
         if (!Rauchmelder.known(s))
             return;
@@ -379,7 +424,7 @@ var Rauchmelder;
             return '—';
         if (f === 'temperature' || f === 'humidity' || f === 'aqi' || f === 'eco2' || f === 'illuminance' ||
             f === 'battery' || f === 'linkquality') {
-            const value = numericReading(s);
+            const value = f === 'aqi' || f === 'eco2' ? airNumber(s, f) : numericReading(s);
             if (value === undefined || (f !== 'temperature' && value < 0) || (f === 'humidity' && value > 100))
                 return '—';
             const format = f === 'temperature' || f === 'humidity' ? decimal : f === 'aqi' ? numberFormat : integer;
@@ -827,6 +872,28 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .metric small { font-size:.72em; line-height:1.15; color:#e8edf0 }
 .metric .estimate { color:var(--muted); font-size:.65em }
 .metric:disabled strong { color:var(--muted) }
+[data-air-grade=good] { --air-rating:#63ed8c }
+[data-air-grade=medium] { --air-rating:#eac34b }
+[data-air-grade=poor] { --air-rating:#ff505b }
+.air-purity { grid-column:span 2; gap:.28em; padding-inline:.4em }
+.air-heading { display:flex; align-items:center; justify-content:center; gap:.4em }
+.air-heading .icon { width:1.25em; height:1.25em }
+.air-heading strong { font-size:.86em; color:inherit }
+.air-readings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%; align-items:stretch }
+.air-reading { display:flex; flex-direction:column; align-items:center; gap:.18em; min-width:0; min-height:44px; text-align:center; border-radius:.3em }
+.air-reading+.air-reading { border-inline-start:1px solid var(--border) }
+.air-reading strong { color:var(--air-rating,#ade6d7) }
+.air-scale {
+  width:calc(100% - .7em); min-height:.38em; position:relative; margin-block:.1em;
+  background:linear-gradient(to right,#63ed8c 0 33.333%,#eac34b 33.333% 66.667%,#ff505b 66.667% 100%);
+  border-radius:1em;
+}
+.air-marker {
+  position:absolute; left:var(--air-position); top:50%; width:.62em; aspect-ratio:1;
+  transform:translate(-50%,-50%); border:1px solid #f1f7fa; background:var(--air-rating);
+  box-shadow:0 0 0 1px #091820; border-radius:50%;
+}
+.air-purity .air-label { color:var(--air-rating,var(--muted)); font-weight:650 }
 .all { padding:.7em .8em .8em }
 .section-head { display:flex; align-items:center; gap:.75em; flex-wrap:wrap; margin-bottom:.65em }
 .count { background:#22353e; padding:.22em .6em; border-radius:.55em; font-size:.76em }
@@ -847,6 +914,8 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .tile-footer { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.35em; border-top:1px solid var(--border); margin-top:auto; padding-top:.43em }
 .tile-footer>span { display:inline-flex; align-items:center; gap:.26em; font-size:.76em }
 .tile-footer .icon { color:var(--cyan) }
+.tile-footer .tile-aqi { color:var(--air-rating,inherit) }
+.tile-footer .tile-aqi .icon { color:var(--air-rating,var(--cyan)) }
 .add { display:flex; align-items:center; justify-content:center; flex-direction:column; gap:.55em; min-height:5.1em; width:100%; max-width:10em; align-self:center; justify-self:center; text-align:center; border:1px dashed #5892a1; border-radius:.65em; padding:.8em; color:#e5eef1 }
 .add .icon { width:1.8em; height:1.8em }
 .add strong { max-width:13ch }
@@ -934,7 +1003,10 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
  .device-heading h2 { font-size:1.24em }
  .detail .state { font-size:1.13em }
  .metric { min-height:4.5em; padding:.3em }
- .metrics { grid-template-columns:repeat(3,minmax(0,1fr)) }
+ .metrics { grid-template-columns:repeat(6,minmax(0,1fr)) }
+ .metrics > .metric:nth-child(-n+2) { grid-column:span 3 }
+ .air-purity { grid-column:span 4 }
+ .metrics > .metric:last-child { grid-column:span 2 }
  .tile { padding:.55em }
  .alarm { gap:.65em; align-items:start }
  .alarm-report { padding-left:.55em }
@@ -1009,6 +1081,7 @@ var Rauchmelder;
         previewStates = new Map();
         previewActive = false;
         previewPanel = '';
+        previewAir = 'unknown';
         previewExpanded = false;
         previewWindow;
         mobile = false;
@@ -1041,6 +1114,7 @@ var Rauchmelder;
             this.closePreviewWindow();
             this.previewActive = false;
             this.previewPanel = '';
+            this.previewAir = 'unknown';
             this.previewExpanded = false;
             this.previewStates.clear();
         }
@@ -1538,7 +1612,7 @@ var Rauchmelder;
         makePreview() {
             const preview = document.createElement('rauchmelder-card');
             preview.setConfig({ ...this.c, controls: false, panel_controls: false, show_alarm_panel: false, alarm_panel: undefined });
-            preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id, this.previewStates.get(device.id) ?? 'ok'])), this.previewPanel || undefined);
+            preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id, this.previewStates.get(device.id) ?? 'ok'])), this.previewPanel || undefined, this.previewAir);
             return preview;
         }
         closePreviewWindow() {
@@ -1626,14 +1700,22 @@ var Rauchmelder;
                 ...['disarmed', 'armed_away', 'armed_home', 'armed_night', 'pending', 'arming', 'triggered', 'unavailable', 'unknown']
                     .map(state => ({ key: state, name: Rauchmelder.panelNames[state] }))
             ], state => { this.previewPanel = state; this.draw(); });
+            const air = this.select('Luftreinheit simulieren', 'preview-air', this.previewAir, Object.entries(Rauchmelder.airGrades).map(([key, name]) => ({ key, name })), value => {
+                if (!Object.hasOwn(Rauchmelder.airGrades, value))
+                    return;
+                this.previewAir = value;
+                this.draw();
+            });
             const tools = Rauchmelder.el('div', 'tools');
             tools.append(this.action('expand-preview', 'Große Vorschau öffnen', () => this.openPreviewWindow()), this.action('reset-preview', 'Testzustände zurücksetzen', () => {
                 this.previewStates.clear();
                 this.previewPanel = '';
+                this.previewAir = 'unknown';
                 this.draw();
             }), this.action('stop-preview', 'Visuellen Test beenden', () => {
                 this.previewStates.clear();
                 this.previewPanel = '';
+                this.previewAir = 'unknown';
                 this.previewActive = false;
                 this.previewExpanded = false;
                 this.closePreviewWindow();
@@ -1645,7 +1727,7 @@ var Rauchmelder;
             frame.append(preview);
             if (this.previewExpanded)
                 tools.append(Rauchmelder.el('small', 'hint', 'Separates Fenster blockiert. Die Vorschau ist im Editor vergrößert.'));
-            area.append(banner, group, selectors, panel, tools, frame);
+            area.append(banner, group, selectors, panel, air, tools, frame);
             this.renderPreviewWindow();
             return area;
         }
@@ -1660,7 +1742,10 @@ var Rauchmelder;
             const form = Rauchmelder.el('div', 'form');
             const h = this.source;
             const devices = this.section('devices', 'Rauchmelder', this.action('add-device', 'Rauchmelder hinzufügen', () => this.addDevice()), ...this.c.devices.map((device, index) => this.deviceForm(device, index, h)));
-            const general = this.section('general', 'Allgemein', this.field('Titel', 'title', this.c.title, v => { this.c.title = v; this.save(); }), this.check('Statusanimationen anzeigen', 'animations', this.c.animations, v => { this.c.animations = v; this.save(); }));
+            const general = this.section('general', 'Allgemein', this.field('Titel', 'title', this.c.title, v => { this.c.title = v; this.save(); }), this.check('Statusanimationen anzeigen', 'animations', this.c.animations, v => { this.c.animations = v; this.save(); }), this.check('Luftqualitätsbewertung', 'air_quality_rating', this.c.air_quality_rating, v => {
+                this.c.air_quality_rating = v;
+                this.save();
+            }));
             const desktop = this.section('desktop', 'Darstellung Desktop', this.numeric('desktop_width', 'Maximale Breite (px)', 900, 3200), this.numeric('desktop_font', 'Schriftgröße (%)', 80, 150), this.numeric('desktop_tile_width', 'Kachelbreite (px)', 160, 320));
             const mobile = this.section('mobile', 'Darstellung Handy', this.numeric('mobile_font', 'Schriftgröße (%)', 80, 150), this.select('Kachelspalten', 'mobile_columns', String(this.c.mobile_columns), [{ key: '1', name: 'Eine Spalte' }, { key: '2', name: 'Zwei Spalten' }], v => {
                 this.c.mobile_columns = v === '2' ? 2 : 1;
@@ -1688,7 +1773,7 @@ var Rauchmelder;
 "use strict";
 var Rauchmelder;
 (function (Rauchmelder) {
-    const metricFields = ['temperature', 'humidity', 'aqi', 'eco2', 'illuminance'];
+    const demoAirIndex = { good: 25, medium: 75, poor: 240 };
     const rowIcons = { battery: 'battery', linkquality: 'signal', last_seen: 'clock' };
     const actionText = {
         pre_alarm: 'Voralarm auslösen', fire: 'Feueralarmsirene testen', burglar: 'Einbruchalarm auslösen',
@@ -1709,6 +1794,7 @@ var Rauchmelder;
         registry = new Rauchmelder.EntityRegistryView();
         preview;
         previewPanel;
+        previewAir;
         connectionEpoch = 0;
         disconnected = false;
         requests = new Map();
@@ -1741,9 +1827,14 @@ var Rauchmelder;
             if (this.isConnected)
                 this.loadRegistry();
         }
-        setVisualPreview(states, panel) {
+        setVisualPreview(states, panel, air = 'unknown') {
             this.preview = new Map(states);
             this.previewPanel = panel && Object.hasOwn(Rauchmelder.panelNames, panel) ? panel : undefined;
+            const index = air === 'unknown' ? undefined : demoAirIndex[air];
+            this.previewAir = index === undefined ? undefined : {
+                aqi: { state: String(index), attributes: {} },
+                eco2: { state: String(index * 10 + 500), attributes: { unit_of_measurement: 'ppm' } }
+            };
             this._h = undefined;
             this.registry.reset();
             this.requests.clear();
@@ -1794,7 +1885,8 @@ var Rauchmelder;
                     attributes?.options, attributes?.device_class, attributes?.supported_features, entry?.device_id, entry?.device_class,
                     entry?.original_device_class, entry?.translation_key, entry?.original_name, entry?.unique_id];
             });
-            const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities]);
+            const eco2Profiles = this.c.air_quality_rating ? this.c.devices.map(d => Rauchmelder.isTwinguardEco2(hass, d)) : [];
+            const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities, eco2Profiles]);
             if (!force && fingerprint === this.fingerprint)
                 return;
             this.fingerprint = fingerprint;
@@ -1812,6 +1904,12 @@ var Rauchmelder;
             return node;
         }
         value(d, f) { return Rauchmelder.display(Rauchmelder.get(this._h, d, f), f); }
+        airReading(d, field) {
+            return this.preview ? this.previewAir?.[field] : Rauchmelder.get(this._h, d, field);
+        }
+        airRating(d) {
+            return Rauchmelder.assessAirPurity(this.airReading(d, 'aqi'), this.airReading(d, 'eco2'), Rauchmelder.isTwinguardEco2(this.source, d));
+        }
         state(d) { return this.preview ? this.preview.get(d.id) ?? 'unknown' : Rauchmelder.status(this.source, d, this.c); }
         reachable(d) {
             const state = this.state(d);
@@ -2020,12 +2118,47 @@ var Rauchmelder;
         }
         metric(source, f) {
             const node = Rauchmelder.button('', () => this.more(source().entities[f]), 'metric');
-            const label = f === 'aqi' ? 'Luftqualitäts\u00adindex' : f === 'humidity' ? 'Luft\u00adfeuchtigkeit' : Rauchmelder.fields[f];
+            const label = f === 'humidity' ? 'Luft\u00adfeuchtigkeit' : Rauchmelder.fields[f];
             node.append(Rauchmelder.icon(f), Rauchmelder.el('small', '', label), this.text('strong', '', () => this.value(source(), f)));
-            if (f === 'eco2')
-                node.append(Rauchmelder.el('small', 'estimate', 'Schätzwert'));
             this.live.push(() => { node.disabled = Boolean(this.preview) || !source().entities[f]; });
             return node;
+        }
+        airPurity(source) {
+            const tile = Rauchmelder.el('div', 'metric air-purity');
+            const heading = Rauchmelder.el('div', 'air-heading');
+            heading.append(Rauchmelder.icon('aqi'), Rauchmelder.el('strong', '', 'Luftreinheit'));
+            tile.append(heading);
+            const readings = Rauchmelder.el('div', 'air-readings');
+            for (const [field, label] of [['aqi', 'AQI'], ['eco2', 'eCO₂']]) {
+                const reading = Rauchmelder.button('', () => this.more(source().entities[field]), 'air-reading');
+                reading.dataset.airReading = field;
+                reading.append(Rauchmelder.el('small', '', label), this.text('strong', '', () => Rauchmelder.display(this.airReading(source(), field), field)));
+                if (field === 'eco2')
+                    reading.append(Rauchmelder.el('small', 'estimate', 'Schätzwert'));
+                this.live.push(() => { reading.disabled = Boolean(this.preview) || !source().entities[field]; });
+                readings.append(reading);
+            }
+            tile.append(readings);
+            if (this.c.air_quality_rating) {
+                const scale = Rauchmelder.el('div', 'air-scale');
+                scale.setAttribute('aria-hidden', 'true');
+                const marker = Rauchmelder.el('span', 'air-marker');
+                scale.append(marker);
+                const label = Rauchmelder.el('small', 'air-label');
+                tile.append(scale, label);
+                this.live.push(() => {
+                    const rating = this.airRating(source());
+                    tile.dataset.airGrade = rating.grade;
+                    if (label.textContent !== Rauchmelder.airGrades[rating.grade])
+                        label.textContent = Rauchmelder.airGrades[rating.grade];
+                    marker.hidden = rating.grade === 'unknown';
+                    if (rating.grade !== 'unknown')
+                        marker.style.setProperty('--air-position', rating.position * 100 + '%');
+                    else
+                        marker.style.removeProperty('--air-position');
+                });
+            }
+            return tile;
         }
         detail() {
             const box = Rauchmelder.el('section', 'panel detail');
@@ -2074,8 +2207,7 @@ var Rauchmelder;
             product.append(Rauchmelder.photo(Rauchmelder.assets.detector, 'device-photo', 'Rauchwarnmelder von unten'));
             top.append(data, product);
             const metrics = Rauchmelder.el('div', 'metrics');
-            for (const f of metricFields)
-                metrics.append(this.metric(source, f));
+            metrics.append(this.metric(source, 'temperature'), this.metric(source, 'humidity'), this.airPurity(source), this.metric(source, 'illuminance'));
             box.append(heading, top, metrics);
             return box;
         }
@@ -2105,7 +2237,16 @@ var Rauchmelder;
                 for (const f of ['temperature', 'humidity', 'aqi']) {
                     const reading = Rauchmelder.el('span');
                     reading.title = Rauchmelder.fields[f];
-                    reading.append(Rauchmelder.icon(f), this.text('span', '', () => this.value(d, f)));
+                    reading.append(Rauchmelder.icon(f), this.text('span', '', () => f === 'aqi' ? Rauchmelder.display(this.airReading(d, f), f) : this.value(d, f)));
+                    if (f === 'aqi') {
+                        reading.classList.add('tile-aqi');
+                        if (this.c.air_quality_rating)
+                            this.live.push(() => {
+                                const { grade } = this.airRating(d);
+                                reading.dataset.airGrade = grade;
+                                reading.title = Rauchmelder.fields[f] + ' – Luftreinheit: ' + Rauchmelder.airGrades[grade];
+                            });
+                    }
                     foot.append(reading);
                 }
                 tile.append(foot);

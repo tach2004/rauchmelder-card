@@ -1,6 +1,6 @@
 namespace Rauchmelder {
   type DeviceSource = () => Device;
-  const metricFields = ['temperature', 'humidity', 'aqi', 'eco2', 'illuminance'] as const;
+  const demoAirIndex: Record<Exclude<AirGrade,'unknown'>,number> = {good:25,medium:75,poor:240};
   const rowIcons = { battery: 'battery', linkquality: 'signal', last_seen: 'clock' } as const;
   const actionText: Record<Action, string> = {
     pre_alarm:'Voralarm auslösen', fire:'Feueralarmsirene testen', burglar:'Einbruchalarm auslösen',
@@ -25,6 +25,7 @@ namespace Rauchmelder {
     private registry = new EntityRegistryView();
     private preview?: ReadonlyMap<string, Status>;
     private previewPanel?: string;
+    private previewAir?: Record<AirField,State>;
     private connectionEpoch = 0;
     private disconnected = false;
     private requests = new Map<string, Request>();
@@ -58,9 +59,14 @@ namespace Rauchmelder {
       this.build();
       if (this.isConnected) this.loadRegistry();
     }
-    setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string) {
+    setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string, air: AirGrade = 'unknown') {
       this.preview = new Map(states);
       this.previewPanel = panel && Object.hasOwn(panelNames,panel) ? panel : undefined;
+      const index = air === 'unknown' ? undefined : demoAirIndex[air];
+      this.previewAir = index === undefined ? undefined : {
+        aqi:{state:String(index),attributes:{}},
+        eco2:{state:String(index * 10 + 500),attributes:{unit_of_measurement:'ppm'}}
+      };
       this._h = undefined;
       this.registry.reset();
       this.requests.clear();
@@ -110,7 +116,8 @@ namespace Rauchmelder {
           attributes?.options, attributes?.device_class, attributes?.supported_features, entry?.device_id, entry?.device_class,
           entry?.original_device_class, entry?.translation_key, entry?.original_name, entry?.unique_id];
       });
-      const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities]);
+      const eco2Profiles = this.c.air_quality_rating ? this.c.devices.map(d => isTwinguardEco2(hass,d)) : [];
+      const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities, eco2Profiles]);
       if (!force && fingerprint === this.fingerprint) return;
       this.fingerprint = fingerprint;
       this.totals = summary(hass, this.c, Date.now(), this.preview);
@@ -125,6 +132,12 @@ namespace Rauchmelder {
       return node;
     }
     private value(d: Device, f: Field) { return display(get(this._h, d, f), f); }
+    private airReading(d: Device, field: AirField) {
+      return this.preview ? this.previewAir?.[field] : get(this._h,d,field);
+    }
+    private airRating(d: Device) {
+      return assessAirPurity(this.airReading(d,'aqi'),this.airReading(d,'eco2'),isTwinguardEco2(this.source,d));
+    }
     private state(d: Device) { return this.preview ? this.preview.get(d.id) ?? 'unknown' : status(this.source,d,this.c); }
     private reachable(d: Device): Reachability {
       const state = this.state(d);
@@ -320,13 +333,47 @@ namespace Rauchmelder {
       if (f === 'battery') this.live.push(() => { row.classList.toggle('low', this.preview ? this.state(source())==='battery' : lowBattery(this._h,source(),this.c)); });
       return row;
     }
-    private metric(source: DeviceSource, f: typeof metricFields[number]) {
+    private metric(source: DeviceSource, f: 'temperature'|'humidity'|'illuminance') {
       const node = button('', () => this.more(source().entities[f]), 'metric');
-      const label = f==='aqi' ? 'Luftqualitäts\u00adindex' : f==='humidity' ? 'Luft\u00adfeuchtigkeit' : fields[f];
+      const label = f==='humidity' ? 'Luft\u00adfeuchtigkeit' : fields[f];
       node.append(icon(f), el('small', '', label), this.text('strong', '', () => this.value(source(), f)));
-      if (f === 'eco2') node.append(el('small','estimate','Schätzwert'));
       this.live.push(() => { node.disabled = Boolean(this.preview) || !source().entities[f]; });
       return node;
+    }
+
+    private airPurity(source: DeviceSource) {
+      const tile = el('div','metric air-purity');
+      const heading = el('div','air-heading');
+      heading.append(icon('aqi'),el('strong','','Luftreinheit'));
+      tile.append(heading);
+      const readings = el('div','air-readings');
+      for (const [field,label] of [['aqi','AQI'],['eco2','eCO₂']] as const) {
+        const reading = button('',() => this.more(source().entities[field]),'air-reading');
+        reading.dataset.airReading = field;
+        reading.append(el('small','',label),
+          this.text('strong','',() => display(this.airReading(source(),field),field)));
+        if (field === 'eco2') reading.append(el('small','estimate','Schätzwert'));
+        this.live.push(() => { reading.disabled = Boolean(this.preview) || !source().entities[field]; });
+        readings.append(reading);
+      }
+      tile.append(readings);
+      if (this.c.air_quality_rating) {
+        const scale = el('div','air-scale');
+        scale.setAttribute('aria-hidden','true');
+        const marker = el('span','air-marker');
+        scale.append(marker);
+        const label = el('small','air-label');
+        tile.append(scale,label);
+        this.live.push(() => {
+          const rating = this.airRating(source());
+          tile.dataset.airGrade = rating.grade;
+          if (label.textContent !== airGrades[rating.grade]) label.textContent = airGrades[rating.grade];
+          marker.hidden = rating.grade === 'unknown';
+          if (rating.grade !== 'unknown') marker.style.setProperty('--air-position',rating.position * 100 + '%');
+          else marker.style.removeProperty('--air-position');
+        });
+      }
+      return tile;
     }
 
     private detail() {
@@ -375,7 +422,8 @@ namespace Rauchmelder {
       product.append(photo(assets.detector, 'device-photo', 'Rauchwarnmelder von unten'));
       top.append(data, product);
       const metrics = el('div', 'metrics');
-      for (const f of metricFields) metrics.append(this.metric(source, f));
+      metrics.append(this.metric(source,'temperature'),this.metric(source,'humidity'),
+        this.airPurity(source),this.metric(source,'illuminance'));
       box.append(heading,top,metrics);
       return box;
     }
@@ -406,7 +454,16 @@ namespace Rauchmelder {
         for (const f of ['temperature', 'humidity', 'aqi'] as const) {
           const reading = el('span');
           reading.title = fields[f];
-          reading.append(icon(f), this.text('span', '', () => this.value(d, f)));
+          reading.append(icon(f),this.text('span','',() =>
+            f === 'aqi' ? display(this.airReading(d,f),f) : this.value(d,f)));
+          if (f === 'aqi') {
+            reading.classList.add('tile-aqi');
+            if (this.c.air_quality_rating) this.live.push(() => {
+              const {grade} = this.airRating(d);
+              reading.dataset.airGrade = grade;
+              reading.title = fields[f] + ' – Luftreinheit: ' + airGrades[grade];
+            });
+          }
           foot.append(reading);
         }
         tile.append(foot);

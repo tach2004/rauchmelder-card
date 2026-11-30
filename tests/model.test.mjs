@@ -382,3 +382,66 @@ test('communication time uses the reporting timestamp and a relative clock', () 
     assert.equal(M.communicationTime(state(invalid),now),undefined);
   }
 });
+
+test('Twinguard air-purity bands include their exact limits and take equal scale widths', () => {
+  for (const [index,ppm,grade,position] of [
+    [0,500,'good',0], [49,990,'good',49/150], [50,1000,'medium',1/3], [51,1010,'medium',51/150],
+    [100,1500,'medium',2/3], [101,1510,'poor',(2+1/400)/3], [500,5500,'poor',1]
+  ]) {
+    const aqi=state(String(index));
+    const eco2=state(String(ppm),{unit_of_measurement:'ppm'});
+    for (const result of [M.assessAirPurity(aqi,eco2),M.assessAirPurity(aqi,undefined),M.assessAirPurity(undefined,eco2,true)]) {
+      assert.equal(result.grade,grade);
+      assert.ok(Math.abs(result.position-position)<1e-10);
+    }
+    assert.equal(M.assessAirPurity(undefined,eco2).grade,'unknown');
+  }
+});
+
+test('air purity handles missing, invalid and conflicting reports without replacing measurements', () => {
+  const aqi=state('25');
+  const eco2=state('750',{unit_of_measurement:'ppm'});
+  assert.equal(M.assessAirPurity(undefined,undefined,true).grade,'unknown');
+  assert.equal(M.assessAirPurity(aqi,state('unavailable')).grade,'good');
+  assert.equal(M.assessAirPurity(state('unknown'),eco2,true).grade,'good');
+  for (const invalid of [state('-1'),state('501'),state(' '),state('bad'),state('NaN'),state('25',{unit_of_measurement:'ppm'})]) {
+    assert.equal(M.assessAirPurity(invalid,eco2,true).grade,'unknown');
+    assert.equal(M.display(invalid,'aqi'),'—');
+  }
+  for (const invalid of [state('499'),state('5501'),state('bad'),state('750',{unit_of_measurement:'ppb'})]) {
+    assert.equal(M.assessAirPurity(aqi,invalid,true).grade,'unknown');
+    assert.equal(M.assessAirPurity(undefined,invalid,true).grade,'unknown');
+    assert.equal(M.display(invalid,'eco2'),'—');
+  }
+  assert.equal(M.assessAirPurity(aqi,state('760')).grade,'unknown','mismatch within the same band');
+  assert.equal(M.assessAirPurity(aqi,state('1500')).grade,'unknown','mismatch across bands');
+  assert.equal(M.assessAirPurity(state('49.99'),state('1000')).grade,'good','AQI takes precedence within ppm rounding');
+  assert.equal(M.display(undefined,'aqi'),'—');
+  assert.equal(M.display(undefined,'eco2'),'—');
+});
+
+test('eCO2-only rating needs the verified Twinguard MQTT profile on the correct device', () => {
+  const {h,d}=sample();
+  d.entities.eco2='sensor.demo_eco2';
+  const entry={device_id:'demo-detector',platform:'mqtt'};
+  h.entities[d.entities.eco2]=entry;
+  h.devices={'demo-detector':{model_id:'8750001213'}};
+  assert.equal(M.isTwinguardEco2(h,d),true);
+  h.devices['demo-detector']={model:'Twinguard',manufacturer:'Bosch'};
+  assert.equal(M.isTwinguardEco2(h,d),true);
+  h.devices['demo-detector']={name:'Twinguard'};
+  assert.equal(M.isTwinguardEco2(h,d),false);
+  h.devices['demo-detector']={model_id:'8750001213'};
+  entry.platform='template';
+  assert.equal(M.isTwinguardEco2(h,d),false);
+  entry.platform='mqtt';
+  h.entities[d.entities.smoke].device_id='demo-other';
+  assert.equal(M.isTwinguardEco2(h,d),false);
+});
+
+test('air-quality rating defaults on and preserves an explicit opt-out during normalization', () => {
+  const {c}=sample();
+  assert.equal(c.air_quality_rating,true);
+  assert.equal(M.normalize({...c,air_quality_rating:false}).air_quality_rating,false);
+  assert.equal(M.normalize({...c,air_quality_rating:true}).air_quality_rating,true);
+});

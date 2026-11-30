@@ -16,7 +16,10 @@ namespace Rauchmelder {
   };
   export type Hass = {
     states: Record<string, State>; entities?: Record<string, RegistryEntry>;
-    devices?: Record<string, {id?:string; name?:string | null; name_by_user?:string | null}>;
+    devices?: Record<string, {
+      id?:string; name?:string | null; name_by_user?:string | null;
+      model?:string | null; model_id?:string | null; manufacturer?:string | null;
+    }>;
     connected?: boolean; connection?: {connected?: boolean}; user?: {is_admin?:boolean};
     callWS?<T>(request: Record<string, unknown>): Promise<T>;
     callService(domain:string, service:string, data:Record<string, unknown>): Promise<unknown>;
@@ -86,7 +89,7 @@ namespace Rauchmelder {
   };
   export type Config = {
     type:string; title:string; house_image:string; devices:Device[]; rooms:Room[];
-    controls:boolean; animations:boolean; battery_warning:number; max_age_minutes:number;
+    controls:boolean; animations:boolean; air_quality_rating:boolean; battery_warning:number; max_age_minutes:number;
     alarm_panel?:string; panel_controls:boolean; show_alarm_panel:boolean;
     desktop_width:number; desktop_font:number; desktop_tile_width:number;
     mobile_font:number; mobile_columns:1|2; mobile_compact:boolean;
@@ -173,7 +176,8 @@ namespace Rauchmelder {
     return {
       type:'custom:rauchmelder-card', title:typeof raw.title==='string' ? raw.title : 'Rauchmelder-Zentrale',
       house_image:localImage(raw.house_image), devices, rooms, controls:raw.controls===true,
-      animations:raw.animations!==false, battery_warning:bounded(raw.battery_warning,0,100,20),
+      animations:raw.animations!==false, air_quality_rating:raw.air_quality_rating!==false,
+      battery_warning:bounded(raw.battery_warning,0,100,20),
       max_age_minutes:bounded(raw.max_age_minutes,0,10080,1500), panel_controls:raw.panel_controls===true, show_alarm_panel:raw.show_alarm_panel!==false,
       desktop_width:bounded(raw.desktop_width,900,3200,1400), desktop_font:bounded(raw.desktop_font,80,150,100),
       desktop_tile_width:bounded(raw.desktop_tile_width,160,320,205), mobile_font:bounded(raw.mobile_font,80,150,100),
@@ -327,6 +331,48 @@ namespace Rauchmelder {
     return Number.isFinite(value) ? value : undefined;
   }
 
+  export type AirField = 'aqi'|'eco2';
+  export const airGrades = {good:'Gut',medium:'Mittel',poor:'Schlecht',unknown:'Unbekannt'} as const;
+  export type AirGrade = keyof typeof airGrades;
+
+  function airNumber(state: State, field: AirField) {
+    const unit = state.attributes.unit_of_measurement;
+    if (unit && (typeof unit !== 'string' || unit.trim().toLowerCase() !== (field === 'aqi' ? 'aqi' : 'ppm'))) return;
+    const n = numericReading(state);
+    const [min,max] = field === 'aqi' ? [0,500] : [500,5500];
+    if (n !== undefined && n >= min && n <= max) return n;
+  }
+
+  export function isTwinguardEco2(h: Hass | undefined, d: Device) {
+    const target = d.entities.eco2;
+    if (!h || !target || !matchesField(h,target,'eco2')) return false;
+    const entry = h.entities?.[target];
+    const owner = entry?.device_id;
+    if (entry?.platform !== 'mqtt' || !owner || owner !== h.entities?.[d.entities.smoke || '']?.device_id ||
+        (d.registry_id && owner !== d.registry_id)) return false;
+    const device = h.devices?.[owner];
+    return device?.model_id === '8750001213' || (!device?.model_id &&
+      (device?.model === '8750001213' || (device?.manufacturer === 'Bosch' &&
+        ['Twinguard','Twinguard (8750001213)'].includes(device.model || ''))));
+  }
+
+  export function assessAirPurity(aqi: State | undefined, eco2: State | undefined, verifiedEco2 = false):
+    {grade:'unknown'} | {grade:Exclude<AirGrade,'unknown'>; position:number} {
+    const index = known(aqi) ? airNumber(aqi,'aqi') : undefined;
+    const equivalent = known(eco2) ? airNumber(eco2,'eco2') : undefined;
+    const invalid = (state: State | undefined, value: number | undefined) =>
+      state && value === undefined && !['unknown','unavailable'].includes(state.state);
+    if (invalid(aqi,index) || invalid(eco2,equivalent)) return {grade:'unknown'};
+    if (index !== undefined && equivalent !== undefined && Math.abs(index * 10 + 500 - equivalent) > 0.5) {
+      return {grade:'unknown'};
+    }
+    const n = index ?? (verifiedEco2 && equivalent !== undefined ? (equivalent - 500) / 10 : undefined);
+    if (n === undefined) return {grade:'unknown'};
+    if (n < 50) return {grade:'good',position:n / 50 / 3};
+    if (n <= 100) return {grade:'medium',position:(1 + (n - 50) / 50) / 3};
+    return {grade:'poor',position:(2 + (n - 100) / 400) / 3};
+  }
+
   export function linkBars(s: State | undefined) {
     if (!known(s)) return;
     const unit = s.attributes.unit_of_measurement;
@@ -342,7 +388,7 @@ namespace Rauchmelder {
     if (f==='battery' && batteryLevel(s)===undefined) return '—';
     if (f==='temperature' || f==='humidity' || f==='aqi' || f==='eco2' || f==='illuminance' ||
         f==='battery' || f==='linkquality') {
-      const value = numericReading(s);
+      const value = f==='aqi' || f==='eco2' ? airNumber(s,f) : numericReading(s);
       if (value === undefined || (f!=='temperature' && value<0) || (f==='humidity' && value>100)) return '—';
       const format = f==='temperature' || f==='humidity' ? decimal : f==='aqi' ? numberFormat : integer;
       const attribute = s.attributes.unit_of_measurement;

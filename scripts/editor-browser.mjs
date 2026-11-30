@@ -259,6 +259,19 @@ export async function testEditor(page) {
   assert.equal(standard.imported.length,9);
   assert.deepEqual(standard.imported[0],standard.before[0],'existing room and positions stay intact');
   assert.ok(standard.finished && standard.emptied===0 && standard.custom,'explicit template for the built-in house only');
+  const airPreference = await page.evaluate(() => {
+    const t = window.editorTest;
+    const check = () => t.get('[data-action=air_quality_rating]');
+    const defaultOn = check().checked;
+    check().click();
+    const saved = structuredClone(t.config);
+    t.editor.setConfig({...saved,air_quality_rating:true});
+    t.editor.setConfig(saved);
+    const restoredOff = !check().checked;
+    check().click();
+    return {defaultOn,saved:saved.air_quality_rating,restoredOff,reEnabled:t.config.air_quality_rating};
+  });
+  assert.deepEqual(airPreference,{defaultOn:true,saved:false,restoredOff:true,reEnabled:true});
   await page.evaluate(() => {
     window.editorTest.editor.remove();
     delete window.editorTest;

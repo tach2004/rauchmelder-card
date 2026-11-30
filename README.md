@@ -31,4 +31,8 @@ Unter **Darstellung Desktop** kannst du die maximale Breite, die Schriftgröße 
 
 ## Messwerte
 
-Die Messwertkacheln öffnen die nativen Entitätsdetails in Home Assistant. Letzte Kommunikation zeigt die Zeit seit der letzten Meldung und den exakten Zeitstempel. LQI bleibt ein Zahlenwert mit Balken für die Skala von 0 bis 255. Der eCO₂-Wert ist ein geschätzter CO₂-Äquivalentwert. Das Geräteprofil gibt für AQI und eCO₂ keine Qualitätsgrenzen an. [Messwertformatierung und LQI-Stufen](SPEC.md#messwerte)
+Die Messwertkacheln öffnen die nativen Entitätsdetails in Home Assistant. Letzte Kommunikation zeigt die Zeit seit der letzten Meldung und den exakten Zeitstempel. LQI bleibt ein Zahlenwert mit Balken für die Skala von 0 bis 255. [Messwertformatierung und LQI-Stufen](SPEC.md#messwerte)
+
+Die Kachel **Luftreinheit** zeigt AQI und eCO₂ mit getrennten Links zu ihren Entitätsdetails. eCO₂ ist ein aus AQI abgeleiteter Schätzwert für das CO₂-Äquivalent. Die Twinguard-Bewertung zeigt **Gut** unter AQI 50, **Mittel** von 50 bis einschließlich 100 und **Schlecht** über 100. Die Skala hat drei gleich breite Bewertungsbereiche. [Grenzwerte und Quellen](SPEC.md#luftreinheit)
+
+Unter **Allgemein → Luftqualitätsbewertung** lässt sich die standardmäßig aktive Bewertung ausblenden. AQI und eCO₂ bleiben sichtbar. Im **Visuellen Statustest** kannst du alle Stufen und den unbekannten Zustand ausprobieren.

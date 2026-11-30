@@ -118,6 +118,28 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .metric small { font-size:.72em; line-height:1.15; color:#e8edf0 }
 .metric .estimate { color:var(--muted); font-size:.65em }
 .metric:disabled strong { color:var(--muted) }
+[data-air-grade=good] { --air-rating:#63ed8c }
+[data-air-grade=medium] { --air-rating:#eac34b }
+[data-air-grade=poor] { --air-rating:#ff505b }
+.air-purity { grid-column:span 2; gap:.28em; padding-inline:.4em }
+.air-heading { display:flex; align-items:center; justify-content:center; gap:.4em }
+.air-heading .icon { width:1.25em; height:1.25em }
+.air-heading strong { font-size:.86em; color:inherit }
+.air-readings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%; align-items:stretch }
+.air-reading { display:flex; flex-direction:column; align-items:center; gap:.18em; min-width:0; min-height:44px; text-align:center; border-radius:.3em }
+.air-reading+.air-reading { border-inline-start:1px solid var(--border) }
+.air-reading strong { color:var(--air-rating,#ade6d7) }
+.air-scale {
+  width:calc(100% - .7em); min-height:.38em; position:relative; margin-block:.1em;
+  background:linear-gradient(to right,#63ed8c 0 33.333%,#eac34b 33.333% 66.667%,#ff505b 66.667% 100%);
+  border-radius:1em;
+}
+.air-marker {
+  position:absolute; left:var(--air-position); top:50%; width:.62em; aspect-ratio:1;
+  transform:translate(-50%,-50%); border:1px solid #f1f7fa; background:var(--air-rating);
+  box-shadow:0 0 0 1px #091820; border-radius:50%;
+}
+.air-purity .air-label { color:var(--air-rating,var(--muted)); font-weight:650 }
 .all { padding:.7em .8em .8em }
 .section-head { display:flex; align-items:center; gap:.75em; flex-wrap:wrap; margin-bottom:.65em }
 .count { background:#22353e; padding:.22em .6em; border-radius:.55em; font-size:.76em }
@@ -138,6 +160,8 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .tile-footer { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.35em; border-top:1px solid var(--border); margin-top:auto; padding-top:.43em }
 .tile-footer>span { display:inline-flex; align-items:center; gap:.26em; font-size:.76em }
 .tile-footer .icon { color:var(--cyan) }
+.tile-footer .tile-aqi { color:var(--air-rating,inherit) }
+.tile-footer .tile-aqi .icon { color:var(--air-rating,var(--cyan)) }
 .add { display:flex; align-items:center; justify-content:center; flex-direction:column; gap:.55em; min-height:5.1em; width:100%; max-width:10em; align-self:center; justify-self:center; text-align:center; border:1px dashed #5892a1; border-radius:.65em; padding:.8em; color:#e5eef1 }
 .add .icon { width:1.8em; height:1.8em }
 .add strong { max-width:13ch }
@@ -225,7 +249,10 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
  .device-heading h2 { font-size:1.24em }
  .detail .state { font-size:1.13em }
  .metric { min-height:4.5em; padding:.3em }
- .metrics { grid-template-columns:repeat(3,minmax(0,1fr)) }
+ .metrics { grid-template-columns:repeat(6,minmax(0,1fr)) }
+ .metrics > .metric:nth-child(-n+2) { grid-column:span 3 }
+ .air-purity { grid-column:span 4 }
+ .metrics > .metric:last-child { grid-column:span 2 }
  .tile { padding:.55em }
  .alarm { gap:.65em; align-items:start }
  .alarm-report { padding-left:.55em }

@@ -11,6 +11,7 @@ namespace Rauchmelder {
     private previewStates = new Map<string, Status>();
     private previewActive = false;
     private previewPanel = '';
+    private previewAir: AirGrade = 'unknown';
     private previewExpanded = false;
     private previewWindow?: Window;
     private mobile = false;
@@ -43,6 +44,7 @@ namespace Rauchmelder {
       this.closePreviewWindow();
       this.previewActive = false;
       this.previewPanel = '';
+      this.previewAir = 'unknown';
       this.previewExpanded = false;
       this.previewStates.clear();
     }
@@ -482,7 +484,7 @@ namespace Rauchmelder {
       const preview = document.createElement('rauchmelder-card') as Card;
       preview.setConfig({...this.c,controls:false,panel_controls:false,show_alarm_panel:false,alarm_panel:undefined});
       preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id,this.previewStates.get(device.id) ?? 'ok'])),
-        this.previewPanel || undefined);
+        this.previewPanel || undefined,this.previewAir);
       return preview;
     }
 
@@ -569,17 +571,25 @@ namespace Rauchmelder {
         ...['disarmed','armed_away','armed_home','armed_night','pending','arming','triggered','unavailable','unknown']
           .map(state=>({key:state,name:panelNames[state]}))
       ], state => { this.previewPanel = state; this.draw(); });
+      const air = this.select('Luftreinheit simulieren','preview-air',this.previewAir,
+        Object.entries(airGrades).map(([key,name])=>({key,name})), value => {
+          if (!Object.hasOwn(airGrades,value)) return;
+          this.previewAir = value as AirGrade;
+          this.draw();
+        });
       const tools = el('div','tools');
       tools.append(
         this.action('expand-preview','Große Vorschau öffnen', () => this.openPreviewWindow()),
         this.action('reset-preview','Testzustände zurücksetzen', () => {
           this.previewStates.clear();
           this.previewPanel = '';
+          this.previewAir = 'unknown';
           this.draw();
         }),
         this.action('stop-preview','Visuellen Test beenden', () => {
           this.previewStates.clear();
           this.previewPanel = '';
+          this.previewAir = 'unknown';
           this.previewActive = false;
           this.previewExpanded = false;
           this.closePreviewWindow();
@@ -591,7 +601,7 @@ namespace Rauchmelder {
       const preview = this.makePreview();
       frame.append(preview);
       if (this.previewExpanded) tools.append(el('small','hint','Separates Fenster blockiert. Die Vorschau ist im Editor vergrößert.'));
-      area.append(banner,group,selectors,panel,tools,frame);
+      area.append(banner,group,selectors,panel,air,tools,frame);
       this.renderPreviewWindow();
       return area;
     }
@@ -609,7 +619,10 @@ namespace Rauchmelder {
         ...this.c.devices.map((device,index)=>this.deviceForm(device,index,h)));
       const general = this.section('general','Allgemein',
         this.field('Titel','title',this.c.title,v=>{this.c.title=v;this.save();}),
-        this.check('Statusanimationen anzeigen','animations',this.c.animations,v=>{this.c.animations=v;this.save();}));
+        this.check('Statusanimationen anzeigen','animations',this.c.animations,v=>{this.c.animations=v;this.save();}),
+        this.check('Luftqualitätsbewertung','air_quality_rating',this.c.air_quality_rating,v=>{
+          this.c.air_quality_rating=v;this.save();
+        }));
       const desktop = this.section('desktop','Darstellung Desktop',
         this.numeric('desktop_width','Maximale Breite (px)',900,3200),
         this.numeric('desktop_font','Schriftgröße (%)',80,150),
