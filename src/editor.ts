@@ -1,6 +1,7 @@
 namespace Rauchmelder {
   type Choice = {key: string; name: string; search?: string; disabled?: boolean};
   type Scope = {deviceId?: string; smoke?: string};
+  const previewBatteries = ['100','50','30','25','20','15','5','0'] as const;
   const profileFields = Object.keys(fields) as Field[];
 
   export class Editor extends HTMLElement {
@@ -10,10 +11,14 @@ namespace Rauchmelder {
     private registry = new EntityRegistryView();
     private previewStates = new Map<string, Status>();
     private previewActive = false;
+    private previewGroup = '';
     private previewPanel = '';
+    private previewBattery = '';
+    private pendingRegistryDraw = false;
     private previewAir: AirGrade = 'unknown';
     private previewExpanded = false;
     private previewWindow?: Window;
+    private windowPreview?: Card;
     private mobile = false;
     private advanced = new Set<string>();
     private open = new Map<string, boolean>([['devices', true]]);
@@ -34,7 +39,7 @@ namespace Rauchmelder {
       this.ha = value;
       if (this.isConnected) this.loadRegistry();
       if (!previous || previous.devices !== value.devices || previous.entities !== value.entities) {
-        if (!(this.root.activeElement instanceof HTMLInputElement)) this.draw();
+        this.refreshRegistryEditor();
       }
     }
 
@@ -43,14 +48,23 @@ namespace Rauchmelder {
       this.registry.reset();
       this.closePreviewWindow();
       this.previewActive = false;
-      this.previewPanel = '';
-      this.previewAir = 'unknown';
       this.previewExpanded = false;
-      this.previewStates.clear();
+      this.pendingRegistryDraw = false;
+      this.resetPreview();
     }
 
     private loadRegistry() {
-      if (this.ha) this.registry.update(this.ha, () => { if (!this.root.activeElement) this.draw(); });
+      if (this.ha) this.registry.update(this.ha, () => this.refreshRegistryEditor(true));
+    }
+
+    private previewSelectFocused() {
+      const active = this.root.activeElement;
+      return active instanceof HTMLSelectElement && Boolean(active.closest('.visual-test'));
+    }
+
+    private refreshRegistryEditor(onlyWithoutFocus = false) {
+      if (this.previewSelectFocused()) this.pendingRegistryDraw = true;
+      else if (onlyWithoutFocus ? !this.root.activeElement : !(this.root.activeElement instanceof HTMLInputElement)) this.draw();
     }
 
     private get source() { return this.registry.source(this.ha); }
@@ -483,17 +497,37 @@ namespace Rauchmelder {
     private makePreview() {
       const preview = document.createElement('rauchmelder-card') as Card;
       preview.setConfig({...this.c,controls:false,panel_controls:false,show_alarm_panel:false,alarm_panel:undefined});
-      preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id,this.previewStates.get(device.id) ?? 'ok'])),
-        this.previewPanel || undefined,this.previewAir);
+      this.applyPreview(preview);
       return preview;
+    }
+
+    private applyPreview(preview: Card) {
+      preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id,this.previewStates.get(device.id) ?? 'ok'])),
+        this.previewPanel || undefined,this.previewAir,this.previewBattery === '' ? undefined : Number(this.previewBattery));
+    }
+
+    private updatePreviews(area: HTMLElement) {
+      const preview = area.querySelector<Card>('rauchmelder-card');
+      if (preview) this.applyPreview(preview);
+      if (this.windowPreview && this.previewWindow && !this.previewWindow.closed) this.applyPreview(this.windowPreview);
+    }
+
+    private resetPreview() {
+      this.previewStates.clear();
+      this.previewGroup = '';
+      this.previewPanel = '';
+      this.previewBattery = '';
+      this.previewAir = 'unknown';
     }
 
     private closePreviewWindow() {
       this.previewWindow?.close();
       this.previewWindow = undefined;
+      this.windowPreview = undefined;
     }
 
     private renderPreviewWindow() {
+      this.windowPreview = undefined;
       const target = this.previewWindow;
       if (!target || target.closed) return;
       // The separate view is created locally so the live dashboard stays in its own window.
@@ -520,6 +554,7 @@ namespace Rauchmelder {
       close.style.marginBlockEnd = '8px';
       close.addEventListener('click',() => this.closePreviewWindow());
       doc.body.replaceChildren(close,preview);
+      this.windowPreview = preview;
     }
 
     private openPreviewWindow() {
@@ -551,45 +586,64 @@ namespace Rauchmelder {
 
       const banner = el('strong','preview-warning','VISUELLER TEST – KEIN ECHTER ALARM');
       const options: Status[] = ['ok','pre','smoke','fire','burglar','test','battery','silenced','offline','unknown'];
-      const group = this.select('Zustand auf alle anwenden','preview-all','',[
+      area.addEventListener('focusout',() => {
+        if (!this.pendingRegistryDraw) return;
+        // Let the browser finish moving focus before a deferred registry redraw.
+        setTimeout(() => {
+          if (area.isConnected && this.pendingRegistryDraw && !this.previewSelectFocused()) this.refreshRegistryEditor();
+        },0);
+      });
+      const deviceSelectors = new Map<string,HTMLSelectElement>();
+      const group = this.select('Zustand auf alle anwenden','preview-all',this.previewGroup,[
         {key:'',name:'Zustand auswählen'}, ...options.map(state=>({key:state,name:previewLabel(state)}))
       ], value => {
         if (!options.includes(value as Status)) return;
-        for (const device of this.c.devices) this.previewStates.set(device.id,value as Status);
-        this.draw();
+        this.previewGroup = value;
+        for (const [id, dropdown] of deviceSelectors) {
+          this.previewStates.set(id,value as Status);
+          dropdown.value = value;
+        }
+        this.updatePreviews(area);
       });
       const selectors = el('div','grid');
       for (const device of this.c.devices) {
-        selectors.append(this.select(device.name,'preview-' + device.id,this.previewStates.get(device.id) ?? 'ok',
+        const field = this.select(device.name,'preview-' + device.id,this.previewStates.get(device.id) ?? 'ok',
           options.map(state=>({key:state,name:previewLabel(state)})), value => {
             this.previewStates.set(device.id,value as Status);
-            this.draw();
-          }));
+            if (this.previewGroup && this.previewGroup !== value) {
+              this.previewGroup = '';
+              group.querySelector('select')!.value = '';
+            }
+            this.updatePreviews(area);
+          });
+        deviceSelectors.set(device.id,field.querySelector('select')!);
+        selectors.append(field);
       }
       const panel = this.select('Alarmanlage simulieren','preview-panel',this.previewPanel,[
         {key:'',name:'Ausgeblendet'},
         ...['disarmed','armed_away','armed_home','armed_night','pending','arming','triggered','unavailable','unknown']
           .map(state=>({key:state,name:panelNames[state]}))
-      ], state => { this.previewPanel = state; this.draw(); });
+      ], state => { this.previewPanel = state; this.updatePreviews(area); });
       const air = this.select('Luftreinheit simulieren','preview-air',this.previewAir,
         Object.entries(airGrades).map(([key,name])=>({key,name})), value => {
           if (!Object.hasOwn(airGrades,value)) return;
           this.previewAir = value as AirGrade;
-          this.draw();
+          this.updatePreviews(area);
+        });
+      const battery = this.select('Batteriestand simulieren','preview-battery',this.previewBattery,
+        [{key:'',name:'Unbekannt'},...previewBatteries.map(key=>({key,name:key+' %'}))], value => {
+          this.previewBattery = value;
+          this.updatePreviews(area);
         });
       const tools = el('div','tools');
       tools.append(
         this.action('expand-preview','Große Vorschau öffnen', () => this.openPreviewWindow()),
         this.action('reset-preview','Testzustände zurücksetzen', () => {
-          this.previewStates.clear();
-          this.previewPanel = '';
-          this.previewAir = 'unknown';
+          this.resetPreview();
           this.draw();
         }),
         this.action('stop-preview','Visuellen Test beenden', () => {
-          this.previewStates.clear();
-          this.previewPanel = '';
-          this.previewAir = 'unknown';
+          this.resetPreview();
           this.previewActive = false;
           this.previewExpanded = false;
           this.closePreviewWindow();
@@ -601,13 +655,14 @@ namespace Rauchmelder {
       const preview = this.makePreview();
       frame.append(preview);
       if (this.previewExpanded) tools.append(el('small','hint','Separates Fenster blockiert. Die Vorschau ist im Editor vergrößert.'));
-      area.append(banner,group,selectors,panel,air,tools,frame);
+      area.append(banner,group,selectors,panel,air,battery,tools,frame);
       this.renderPreviewWindow();
       return area;
     }
 
     private draw() {
       if (!this.isConnected) return;
+      this.pendingRegistryDraw = false;
       const active = this.root.activeElement as HTMLElement | null;
       const focusControls = 'input,button,select,summary';
       const focusIndex = active ? Array.from(this.root.querySelectorAll(focusControls)).indexOf(active) : -1;

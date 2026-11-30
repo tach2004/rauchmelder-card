@@ -107,6 +107,12 @@ try {
     },
     async idle(){await this.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))));},
     async viewport(width,height=1000,mobile=width<=430){await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile});await this.idle();},
+    async key(key,code=key,windowsVirtualKeyCode){
+      await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode,
+        ...(key.length===1 ? {text:key,unmodifiedText:key} : {})});
+      await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode});
+    },
+    touch(type,touchPoints){return send('Input.dispatchTouchEvent',{type,touchPoints});},
     mouse(type,params){return send('Input.dispatchMouseEvent',{type,...params});},
     async media(features){await send('Emulation.setEmulatedMedia',{features});await this.idle();},
   };
@@ -151,7 +157,12 @@ try {
           Object.assign(device,{name:room.name,x:room.x,y:room.y-13,mobile_x:room.mobile_x,mobile_y:room.mobile_y-13});
           room.device_id=device.id;
         }
-        const {card}=window.demo.mountCard(4,{devices,rooms});
+        const {card,hass}=window.demo.mountCard(4,{devices,rooms});
+        devices.forEach((device,index)=>{
+          hass.states[device.entities.battery].state=['97','25','15','unknown'][index];
+        });
+        hass.states[devices[1].entities.siren_state].state='silenced';
+        card.hass=hass;
         await Promise.all(Array.from(card.shadowRoot.images || card.shadowRoot.querySelectorAll('img'),img=>img.decode()));
         window.scrollTo(0,0);
       });

@@ -445,3 +445,38 @@ test('air-quality rating defaults on and preserves an explicit opt-out during no
   assert.equal(M.normalize({...c,air_quality_rating:false}).air_quality_rating,false);
   assert.equal(M.normalize({...c,air_quality_rating:true}).air_quality_rating,true);
 });
+
+test('battery display uses raw percentages for fill and thresholds before rounding', () => {
+  for (const [raw,grade,text] of [
+    ['0','critical','0 %'],['19','critical','19 %'],['19.99','critical','20 %'],
+    ['20','low','20 %'],['29','low','29 %'],['29.99','low','30 %'],
+    ['30','normal','30 %'],['100','normal','100 %']
+  ]) assert.deepEqual({...M.batteryDisplay(state(raw))},{level:Number(raw),grade,text});
+  for (const input of [undefined,state('unknown'),state('unavailable'),state(''),state('0x15'),state('101'),
+    state('-1'),state('20',{unit_of_measurement:'V'})]) {
+    assert.deepEqual({...M.batteryDisplay(input)},{level:undefined,grade:'unknown',text:'—'});
+  }
+  const {h,d,c,entities}=sample();
+  h.states[entities.battery]=state('19');
+  assert.equal(M.batteryDisplay(h.states[entities.battery]).grade,'critical');
+  assert.equal(M.summary(h,{...c,battery_warning:18}).batteries,0);
+  assert.equal(M.summary(h,{...c,battery_warning:19}).batteries,1);
+  h.states[entities.smoke]=state('on');
+  h.states[entities.siren_state]=state('silenced');
+  assert.equal(M.status(h,d,c),'smoke');
+});
+
+test('siren reports distinguish every documented mode and neutral fallbacks', () => {
+  for (const [raw,status,label] of [
+    ['clear','ok','Ruhe'],['pre_alarm','pre','Voralarm'],['fire','fire','Feueralarmsirene'],
+    ['burglar','burglar','Einbruchalarm'],['self_test','test','Selbsttest'],['silenced','silenced','Stumm gemeldet'],
+    ['unknown','unknown','Unbekannt'],['unavailable','offline','Nicht verfügbar'],
+    ['unexpected','unknown','Unbekannter Sirenenstatus']
+  ]) assert.deepEqual({...M.sirenReport(state(raw),true)},{status,label});
+  assert.deepEqual({...M.sirenReport(undefined,false)},{status:'unknown',label:'Nicht zugeordnet'});
+  assert.deepEqual({...M.sirenReport(undefined,true)},{status:'unknown',label:'Unbekannt'});
+  assert.equal(M.simulatedReports('smoke').smoke.state,'on');
+  assert.equal(M.simulatedReports('smoke').siren.state,'clear');
+  assert.equal(M.simulatedReports('fire').smoke.state,'off');
+  assert.equal(M.simulatedReports('fire').siren.state,'fire');
+});
