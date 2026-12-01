@@ -18,10 +18,18 @@ async def async_setup_entry(hass, entry):
     await runtime.load()
     entry.runtime_data = runtime
     hass.data[DOMAIN] = runtime
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, ["button"])
+    except Exception:
+        hass.data.pop(DOMAIN)
+        await runtime.stop()
+        raise
     return True
 
 
 async def async_unload_entry(hass, entry):
+    if not await hass.config_entries.async_unload_platforms(entry, ["button"]):
+        return False
     runtime = hass.data.pop(DOMAIN)
     await runtime.stop()
     return True

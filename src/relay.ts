@@ -13,11 +13,13 @@ namespace Rauchmelder {
   type Settings = {enabled:boolean; rules:RelayRule[]};
   type Result = {outcome:'sent'|'failed'|'skipped'; reason?:string};
   type RelayEvent = {id:string; source:string; event:Kind; time:string; tone:string; targets:string[]; results:Record<string,Result>};
+  export type ResetReport = {cleared:number; pending:number};
   export type RelaySnapshot = {api:number; version:string; revision:string; config:Settings;
-    status:string; active_sources:string[]; events:RelayEvent[]};
+    status:string; active_sources:string[]; events:RelayEvent[]; reset?:ResetReport|null;
+    pending?:{device:string; entity?:string; kind:string; reset:boolean}[]; unmapped_intent?:boolean};
 
   const states:Record<string,string> = {
-    disabled:'Deaktiviert', active:'Aktiv', unavailable:'Backend nicht erreichbar', configuration_error:'Konfigurationsfehler',
+    disabled:'Deaktiviert', active:'Betriebsbereit', unavailable:'Backend nicht erreichbar', configuration_error:'Konfigurationsfehler',
     not_installed:'Backend nicht installiert', incompatible_version:'Inkompatible Backend-Version',
     unauthorized:'Backend-Daten nur für Administratoren', loading:'Backend wird geladen'
   };
@@ -85,7 +87,19 @@ namespace Rauchmelder {
     }
   }
 
-  export function relayDashboard(container: HTMLElement, state: string, snapshot?: RelaySnapshot, hass?: Hass) {
+  export function requestRelayReset(hass: Hass) {
+    if (!hass.callWS) return Promise.reject(Error('Backend nicht verfügbar'));
+    return hass.callWS<ResetReport>({type:endpoint+'reset',api:protocol});
+  }
+
+  export function resetLabel(report: ResetReport) {
+    return (report.pending ? (report.cleared ? 'Rücksetzung teilweise abgeschlossen' : 'Rücksetzung ausstehend') :
+      'Rücksetzung abgeschlossen')+
+      ' · '+report.cleared+' freigegeben, '+report.pending+' ausstehend';
+  }
+
+  export function relayDashboard(container: HTMLElement, state: string, snapshot?: RelaySnapshot, hass?: Hass,
+    reset?: () => void, feedback = '', preview = false) {
     const label = (id: string) => {
       const name = hass?.states[id]?.attributes.friendly_name;
       return typeof name === 'string' ? name : id;
@@ -95,6 +109,27 @@ namespace Rauchmelder {
       el('p','',states[state] ?? states.unavailable));
     const version = el('small','', 'Karte '+relayVersion+(snapshot ? ' · Backend '+snapshot.version : ''));
     container.append(version);
+    if (reset || preview) {
+      const control = button('Alarmvernetzung zurücksetzen',()=>reset?.(),'control');
+      control.dataset.action='reset-relay';
+      control.disabled = !reset || preview;
+      container.append(control);
+    }
+    if (feedback) container.append(el('p','',feedback));
+    if (snapshot?.reset) container.append(el('p','',resetLabel(snapshot.reset)));
+    if (snapshot?.unmapped_intent) container.append(el('p','','Sirenenweiterleitung bei vollem Ereignisjournal gesperrt. Rücksetzung anfordern.'));
+    if (snapshot?.pending?.length) {
+      const pending = el('ul','relay-pending');
+      for (const item of snapshot.pending) {
+        const cause = item.kind==='manual' ? 'Manueller Test · keine Weiterleitung' :
+          item.kind==='query' ? 'Statusabfrage · Rückmeldung ausstehend' :
+          item.kind==='stopping' ? 'Stopp angefordert · Ruhe-/Stummmeldung ausstehend' :
+          item.kind==='failed' ? 'Übermittlung unbestätigt · Ruhe-/Stummmeldung ausstehend' :
+          item.kind==='reset' ? 'Alarm weiterhin aktiv oder Gerätezustand unklar' : 'Erwartete Sirenenrückmeldung';
+        pending.append(el('li','',label(item.entity ?? item.device)+' · '+cause+(item.reset ? ' · Rücksetzung ausstehend' : '')));
+      }
+      container.append(pending);
+    }
     if (!snapshot?.events.length) return;
     const history = el('details','relay-history');
     history.open = open;
@@ -307,11 +342,28 @@ namespace Rauchmelder {
     }
   }
 
-  export const relayExamples = ['smoke','pre_alarm','fire','burglar','panel','partial','disabled','not_installed'] as const;
+  export const relayExamples = ['smoke','pre_alarm','fire','burglar','panel','partial','disabled','not_installed','manual','reset_pending','reset_done'] as const;
   export type RelayExample = typeof relayExamples[number];
+  export function relayExampleLabel(key: RelayExample) {
+    if (key==='partial') return 'Teilweise fehlgeschlagen';
+    if (key==='manual') return 'Manueller Test';
+    if (key==='reset_pending') return 'Rücksetzung ausstehend';
+    if (key==='reset_done') return 'Rücksetzung abgeschlossen';
+    return key==='disabled' ? 'Deaktiviert' : key==='not_installed' ? 'Backend nicht verfügbar' : relayKinds[key][0]+' · übermittelt';
+  }
+
   export function demoRelay(example: RelayExample) {
     if (example==='disabled' || example==='not_installed') return {state:example};
     const kind = example==='partial' ? 'smoke' : example;
+    if (kind==='manual' || kind==='reset_pending' || kind==='reset_done') {
+      const snapshot:RelaySnapshot = {
+        api:protocol,version:relayVersion,revision:'demo',status:'active',config:{enabled:true,rules:[]},
+        active_sources:[],events:[],
+        pending:kind==='reset_done' ? [] : [{device:'Demomelder B',kind:kind==='manual' ? 'manual' : 'automatic',reset:kind==='reset_pending'}],
+        reset:kind==='manual' ? null : {cleared:2,pending:kind==='reset_pending' ? 1 : 0}
+      };
+      return {state:'active',snapshot};
+    }
     const targets = ['Demomelder B','Demomelder C'];
     const results:Record<string,Result> = {
       [targets[0]]:{outcome:'sent'}, [targets[1]]:example==='partial' ? {outcome:'failed',reason:'service'} : {outcome:'sent'}

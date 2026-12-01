@@ -30,6 +30,8 @@ namespace Rauchmelder {
     private previewRelay?: RelayExample;
     private relay = new RelayConnection(()=>this.renderRelay());
     private relayView?: HTMLElement;
+    private relayMessage = '';
+    private resetting = false;
     private connectionEpoch = 0;
     private disconnected = false;
     private requests = new Map<string, Request>();
@@ -114,9 +116,27 @@ namespace Rauchmelder {
       if (!this.relayView) return;
       if (this.preview) {
         const demo = demoRelay(this.previewRelay ?? 'disabled');
-        relayDashboard(this.relayView,demo.state,demo.snapshot);
+        relayDashboard(this.relayView,demo.state,demo.snapshot,undefined,undefined,'',true);
       } else {
-        relayDashboard(this.relayView,this.relay.state,this.relay.snapshot,this._h);
+        relayDashboard(this.relayView,this.relay.state,this.relay.snapshot,this._h,
+          this.relay.snapshot && !this.resetting ? ()=>void this.resetRelay() : undefined,this.relayMessage);
+      }
+    }
+
+    private async resetRelay() {
+      const hass = this._h;
+      if (this.preview || !hass || !this.relay.snapshot || this.resetting ||
+          !window.confirm('Alarmvernetzung installationsweit zurücksetzen? Aktive oder unklare Ereignisse bleiben geschützt.')) return;
+      this.resetting = true;
+      this.relayMessage = 'Rücksetzung läuft';
+      this.renderRelay();
+      try {
+        this.relayMessage = resetLabel(await requestRelayReset(hass));
+      } catch {
+        this.relayMessage = 'Rücksetzung fehlgeschlagen oder Backend nicht verfügbar.';
+      } finally {
+        this.resetting = false;
+        this.renderRelay();
       }
     }
 
@@ -568,7 +588,7 @@ namespace Rauchmelder {
       }));
     }
 
-    private async act(targets: Device[], action: Action) {
+    private async act(targets: Device[], action: Action, groupStop = false) {
       if (this.preview || this.busy || !targets.length) return;
       const config = this.c;
       const epoch = this.connectionEpoch;
@@ -580,6 +600,7 @@ namespace Rauchmelder {
       const confirmation = [actionText[action] + '?'];
       if (action !== 'stop') confirmation.push('Die Sirene kann laut ertönen.');
       if (action === 'stop') confirmation.push('Nativer Stopp für die Sirene. Das Gerät entscheidet über die Stummschaltung. Die Rauchmeldung bleibt maßgeblich.');
+      if (action === 'stop' && groupStop && this._h?.user?.is_admin) confirmation.push('Das Backend soll anschließend abgeschlossene Vernetzungsereignisse zurücksetzen.');
       if (action === 'fire') confirmation.push('Manueller Test der Feueralarmsirene.');
       confirmation.push('Ansteuern: ' + eligible.map(({label}) => label).join(', '));
       if (skipped.length) confirmation.push('Überspringen:\n' + skipped.join('\n'));
@@ -590,6 +611,7 @@ namespace Rauchmelder {
       this.refresh(true);
       const sent: string[] = [];
       const failed: string[] = [];
+      let reset = '';
       try {
         for (const {device,deviceId,label} of eligible) {
           if (!this.isConnected || this.c !== config || this.connectionEpoch !== epoch) {
@@ -618,23 +640,31 @@ namespace Rauchmelder {
             failed.push(label);
           }
         }
+        const hass = this._h;
+        if (groupStop && action==='stop' && hass?.user?.is_admin && hass.callWS &&
+            this.isConnected && this.c===config && this.connectionEpoch===epoch) {
+          try { reset = resetLabel(await requestRelayReset(hass)); }
+          catch (error) {
+            if ((error as {code?:string} | undefined)?.code!=='unknown_command') reset = 'Rücksetzung fehlgeschlagen.';
+          }
+        }
       } finally {
         this.message = [
           'Übermittelt (' + sent.length + ')' + (sent.length ? ': ' + sent.join(', ') : '.'),
           'Fehlgeschlagen (' + failed.length + ')' + (failed.length ? ': ' + failed.join(', ') : '.'),
           'Übersprungen (' + skipped.length + ')' + (skipped.length ? ': ' + skipped.join(' | ') : '.'),
-          'Der gemeldete Gerätezustand bleibt maßgeblich.'
-        ].join('\n');
+          'Der gemeldete Gerätezustand bleibt maßgeblich.', reset
+        ].filter(Boolean).join('\n');
         this.busy = false;
         this.refresh(true);
       }
     }
 
-    private actionButton(targets: () => Device[], action: Action) {
+    private actionButton(targets: () => Device[], action: Action, group = false) {
       const choice = el('div','action-choice');
       const reason = el('small','action-reason');
       reason.id = 'action-reason-' + ++this.reasonSerial;
-      const control = button('', () => void this.act(targets(),action),'action control');
+      const control = button('', () => void this.act(targets(),action,group && this.groupMode==='all'),'action control');
       control.dataset.action = action;
       control.setAttribute('aria-describedby',reason.id);
       control.append(icon(actionIcons[action]),document.createTextNode(actionText[action]));
@@ -658,6 +688,85 @@ namespace Rauchmelder {
       choice.append(control,reason);
       return choice;
     }
+    private queryButton(targets: () => Device[]) {
+      const control = button('',()=>void this.querySiren(targets()),'control');
+      control.dataset.action = 'query-siren';
+      control.append(icon('refresh'),document.createTextNode('Sirenenstatus abfragen'));
+      this.live.push(()=>{
+        control.disabled = Boolean(this.preview || this.busy || !this._h?.user?.is_admin || !targets().length);
+        control.title = this.preview ? 'Im visuellen Test gesperrt' :
+          !this._h?.user?.is_admin ? 'MQTT-Abfrage erfordert HA-Administratorrechte' : 'Status einmalig abfragen';
+      });
+      return control;
+    }
+
+    private async querySiren(targets: Device[]) {
+      const hass = this._h;
+      if (this.preview || this.busy || !hass?.user?.is_admin || !targets.length) return;
+      const config = this.c, epoch = this.connectionEpoch;
+      const owners = new Set<string>();
+      const plan: {device:Device; label:string; owner:string; topic:string}[] = [];
+      const assignments = new Map<string,Set<string>>();
+      const assign = (topic: string, owner: string) => {
+        const mapped = assignments.get(topic) ?? new Set<string>();
+        mapped.add(owner);
+        assignments.set(topic,mapped);
+      };
+      const sent: string[] = [], failed: string[] = [], skipped: string[] = [];
+      const current = () => this.isConnected && !this.preview && this.c===config && this.connectionEpoch===epoch;
+      this.busy=true;
+      this.message='Sirenenstatus wird abgefragt …';
+      this.refresh(true);
+      try {
+        for (const device of targets) {
+          const label=this.targetLabel(device);
+          const owner=alarmQueryOwner(device,this.source);
+          if (!current() || !owner || owners.has(owner)) {
+            skipped.push(label+' · Zuordnung fehlt, ist doppelt oder wurde geändert');
+            continue;
+          }
+          owners.add(owner);
+          let target;
+          try { target = await resolveAlarmQuery(hass,device,this.source); }
+          catch { skipped.push(label+' · MQTT-Zuordnung konnte nicht geprüft werden'); continue; }
+          if (!current() || owner!==alarmQueryOwner(device,this.source) || !target.topic || target.reason) {
+            skipped.push(label+' · '+(target.reason ?? 'Zuordnung hat sich geändert'));
+            continue;
+          }
+          plan.push({device,label,owner,topic:target.topic});
+          assign(target.topic,owner);
+        }
+        for (const device of config.devices) {
+          const topic = device.alarm_query_topic;
+          const owner = alarmQueryOwner(device,this.source);
+          if (owner && topic && assignments.has(topic)) assign(topic,owner);
+        }
+        for (const {device,label,owner,topic} of plan) {
+          if (!current() || owner!==alarmQueryOwner(device,this.source) || !this._h?.user?.is_admin) {
+            skipped.push(label+' · Zuordnung oder Verbindung hat sich geändert');
+            continue;
+          }
+          if (assignments.get(topic)!.size!==1) {
+            skipped.push(label+' · Topic ist mehreren Geräten zugeordnet');
+            continue;
+          }
+          try {
+            await hass.callService('mqtt','publish',{topic,payload:'{"alarm":""}',qos:0,retain:false});
+            sent.push(label);
+          } catch { failed.push(label); }
+        }
+      } finally {
+        this.message = [
+          'Abfrage an Home Assistant übermittelt ('+sent.length+') '+sent.join(', '),
+          'Fehlgeschlagen ('+failed.length+') '+failed.join(', '),
+          'Übersprungen ('+skipped.length+') '+skipped.join(' | '),
+          'Die Antwort des Melders bleibt unbestätigt.'
+        ].join('\n');
+        this.busy=false;
+        this.refresh(true);
+      }
+    }
+
     private reasonSerial = 0;
 
     private alarm() {
@@ -684,7 +793,7 @@ namespace Rauchmelder {
         ? this.preview ? 'Simulierter Rauchstatus' : 'Rauch erkannt · lokale Warnung hat Vorrang' : '');
       report.append(statusNote,smokeNote);
       alarm.append(title,report);
-      if (this.preview) return alarm;
+      if (this.preview) { alarm.append(this.queryButton(()=>[])); return alarm; }
 
       const selection = this.modal('Melder frei auswählen');
       const group = el('fieldset','group-devices');
@@ -713,6 +822,7 @@ namespace Rauchmelder {
       const singleActions = el('div','single-actions');
       const selected = () => this.selected ? [this.selected] : [];
       for (const action of actions) singleActions.append(this.actionButton(selected,action));
+      singleActions.append(this.queryButton(selected));
       const feedback = this.text('p','message',() => this.message);
       feedback.setAttribute('role','status');
       single.append(singleActions,this.text('p','message',() => this.message));
@@ -732,7 +842,8 @@ namespace Rauchmelder {
         return (this.groupMode === 'all' ? 'Alle freigegebenen Melder' : 'Freie Auswahl') + ' · ' + (names || 'Kein Melder ausgewählt');
       });
       groupHeading.append(singleButton,select,all,targetNames);
-      for (const action of actions) controls.append(this.actionButton(targets,action));
+      for (const action of actions) controls.append(this.actionButton(targets,action,true));
+      controls.append(this.queryButton(targets));
       if (!this.c.controls) {
         controls.classList.add('controls-locked');
         groupHeading.append(el('small','',commandReasons.disabled));

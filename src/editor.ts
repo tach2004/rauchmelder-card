@@ -229,10 +229,11 @@ namespace Rauchmelder {
       const prior = this.scope(device);
       const same = (chosen.deviceId && prior.deviceId === chosen.deviceId) ||
         (chosen.smoke && chosen.smoke === prior.smoke);
-      if (!same && (Object.keys(device.entities).length || device.availability)) {
+      if (!same && (Object.keys(device.entities).length || device.availability || device.alarm_query_topic)) {
         if (!window.confirm('Gerät wechseln und die bisherigen Entitätszuordnungen dieses Melders ersetzen?')) return;
         device.entities = {};
         delete device.availability;
+        delete device.alarm_query_topic;
       }
       device.registry_id = chosen.deviceId;
       if (!device.name || device.name === 'Rauchmelder') device.name = chosen.name;
@@ -265,6 +266,24 @@ namespace Rauchmelder {
         device.name = v.trim() || 'Rauchmelder'; this.save();
       });
       node.append(el('legend','',device.name),devicePicker,name);
+      const topicNotice = el('p','hint','Das Topic wird aus der MQTT-Zuordnung ermittelt oder hier ausdrücklich hinterlegt.');
+      const topic = this.field('MQTT-Topic für Alarmstatus-Abfrage','alarm_query_topic',device.alarm_query_topic ?? '', value=>{
+        if (!value) {
+          delete device.alarm_query_topic;
+          this.save();
+        } else if (!alarmQueryTopic(value)) {
+          topicNotice.textContent = 'Ungültiges Topic. Erwartet wird ein einzelnes Geräte-Topic mit /get.';
+        } else if (window.confirm('Ist dieses MQTT-Topic eindeutig diesem Rauchmelder zugeordnet?')) {
+          device.alarm_query_topic = value;
+          this.save();
+        }
+      });
+      const discoverTopic = this.action('alarm-query-topic','Automatisches Topic prüfen',()=>{
+        void resolveAlarmQuery(this.ha,device,this.source).then(result=>{
+          topicNotice.textContent = [result.topic,result.reason].filter(Boolean).join(' · ');
+        }).catch(()=>{topicNotice.textContent='Zuordnung konnte nicht geprüft werden.';});
+      });
+      node.append(topic,discoverTopic,topicNotice);
       if (alreadyAssigned(h,this.c.devices,device,scope)) {
         node.append(el('p','hint','Doppelte Zuordnung. Wähle für diesen Eintrag einen anderen Melder oder entferne den Eintrag.'));
       }
@@ -694,8 +713,7 @@ namespace Rauchmelder {
           this.updatePreviews(area);
         });
       const relay = this.select('Alarmvernetzung simulieren','preview-relay',this.previewRelay,
-        relayExamples.map(key=>({key,name:key==='partial' ? 'Teilweise fehlgeschlagen' : key==='disabled' ? 'Deaktiviert' :
-          key==='not_installed' ? 'Backend nicht verfügbar' : relayKinds[key][0]+' · übermittelt'})), value=>{
+        relayExamples.map(key=>({key,name:relayExampleLabel(key)})), value=>{
           this.previewRelay = value as RelayExample;
           this.updatePreviews(area);
         });

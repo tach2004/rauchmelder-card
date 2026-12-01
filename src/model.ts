@@ -85,7 +85,7 @@ namespace Rauchmelder {
   }
   export type Device = Position & {
     id:string; name:string; entities: Partial<Record<Field,string>>; availability?:string;
-    registry_id?:string; group_enabled?:boolean;
+    registry_id?:string; group_enabled?:boolean; alarm_query_topic?:string;
   };
   export type Config = {
     type:string; title:string; house_image:string; devices:Device[]; rooms:Room[];
@@ -185,6 +185,7 @@ namespace Rauchmelder {
         name:typeof item.name==='string' && item.name.trim() ? item.name : 'Rauchmelder',
         ...position(item), entities, group_enabled:item.group_enabled!==false,
         ...(typeof item.registry_id==='string' && item.registry_id ? {registry_id:item.registry_id} : {}),
+        ...(alarmQueryTopic(item.alarm_query_topic) ? {alarm_query_topic:item.alarm_query_topic} : {}),
         ...(entityId(item.availability,'binary_sensor') ? {availability:item.availability} : {})
       };
     });
@@ -207,6 +208,73 @@ namespace Rauchmelder {
       ...(entityId(raw.alarm_panel,'alarm_control_panel') ? {alarm_panel:raw.alarm_panel} : {})
     };
   }
+  export function alarmQueryTopic(topic: unknown): topic is string {
+    if (typeof topic !== 'string' || topic.length > 512 || /[+#$\x00-\x1f\x7f]/.test(topic)) return false;
+    const parts = topic.split('/');
+    return parts.length >= 3 && parts.at(-1) === 'get' &&
+      parts.slice(0,-1).every(part=>part.length > 0 && part === part.trim() &&
+        !/^(?:bridge|broadcast|all|group|groups|set|get|\.{1,2})$/i.test(part));
+  }
+
+  type MqttDebug = {entities?: {entity_id:string; discovery_data?:{payload?:unknown}; subscriptions?:{topic:string}[]}[]};
+
+  export function alarmQueryOwner(device: Device, registry?: Hass) {
+    const {smoke,siren_state,alarm} = device.entities;
+    const owner = registry?.entities?.[smoke || '']?.device_id;
+    if (!registry || !owner || (device.registry_id && device.registry_id!==owner) || !smoke || !siren_state || !alarm ||
+        !matchesField(registry,smoke,'smoke') || !matchesField(registry,siren_state,'siren_state') ||
+        !matchesField(registry,alarm,'alarm') ||
+        [smoke,siren_state,alarm].some(id=>{
+          const entry = registry.entities?.[id];
+          return entry?.device_id!==owner || entry.platform!=='mqtt' || entry.disabled_by;
+        })) return undefined;
+    return owner;
+  }
+
+  export async function resolveAlarmQuery(hass: Hass | undefined, device: Device, registry = hass): Promise<{topic?:string; reason?:string}> {
+    const owner = alarmQueryOwner(device,registry);
+    const {siren_state,alarm} = device.entities;
+    if (!owner || !siren_state || !alarm) return {reason:'MQTT-Gerätezuordnung nicht verifiziert'};
+    if (!hass?.user?.is_admin) return {reason:'MQTT-Abfrage erfordert HA-Administratorrechte'};
+    const manual = device.alarm_query_topic;
+    let discovery: MqttDebug | undefined;
+    try {
+      discovery = await hass.callWS?.<MqttDebug>({type:'mqtt/device/debug_info',device_id:owner});
+    } catch { /* Older or unavailable discovery falls back to the explicit local mapping. */ }
+    const rows = new Map((discovery?.entities ?? []).map(row=>[row.entity_id,row]));
+    const parse = (id: string) => {
+      const raw = rows.get(id)?.discovery_data?.payload;
+      try {
+        const value = typeof raw==='string' ? JSON.parse(raw) : raw;
+        return value && typeof value==='object' ? value as Record<string,unknown> : {};
+      } catch { return {}; }
+    };
+    const expand = (value:unknown,payload:Record<string,unknown>) => typeof value==='string' ?
+      value.replace(/^~(?=\/|$)/,()=>typeof payload['~']==='string' ? payload['~'] : '~') : '';
+    const command = parse(alarm);
+    const commandTopic = expand(command.command_topic ?? command.cmd_t,command);
+    const base = commandTopic.match(/^(.+)\/set(?:\/alarm)?$/)?.[1];
+    const state = parse(siren_state);
+    const stateTopic = expand(state.state_topic ?? state.stat_t,state);
+    const subscriptions = rows.get(siren_state)?.subscriptions?.map(row=>row.topic) ?? [];
+    const matchingState = (topic: string) => topic===base || topic===base+'/siren_state';
+    if (base && (matchingState(stateTopic) || (!stateTopic && subscriptions.some(matchingState)))) {
+      const topic = base+'/get';
+      if (!alarmQueryTopic(topic)) return {reason:'Discovery-Topic ist ungültig'};
+      if (manual && manual!==topic) return {topic,reason:'Manuelle Zuordnung widerspricht MQTT-Discovery'};
+      return {topic};
+    }
+    if (alarmQueryTopic(manual)) {
+      const manualBase = manual.slice(0,-4);
+      if ((!base || base===manualBase) && (!stateTopic || stateTopic===manualBase || stateTopic===manualBase+'/siren_state')) {
+        return {topic:manual};
+      }
+      return {reason:'Manuelle Zuordnung widerspricht MQTT-Discovery'};
+    }
+    return {reason:commandTopic || stateTopic ? 'MQTT-Discovery liefert keine eindeutige Zuordnung' :
+      'Kein bestätigtes MQTT-Abfrage-Topic'};
+  }
+
   export const get = (h:Hass|undefined,d:Device,f:Field)=>h?.states[d.entities[f] || ''];
   export const known = (s:State|undefined):s is State=>!!s && typeof s.state==='string' &&
     !!s.state.trim() && !['unknown','unavailable'].includes(s.state);

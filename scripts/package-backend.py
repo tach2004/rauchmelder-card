@@ -7,8 +7,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "rauchmelder_backend"
 FILES = (
-    "__init__.py", "alarm_rules.py", "config_flow.py", "const.py", "coordinator.py",
-    "manifest.json", "storage.py", "strings.json", "translations/de.json",
+    "__init__.py", "alarm_rules.py", "button.py", "config_flow.py", "const.py", "coordinator.py",
+    "manifest.json", "reservations.py", "storage.py", "strings.json", "translations/de.json",
     "translations/en.json", "websocket_api.py",
 )
 

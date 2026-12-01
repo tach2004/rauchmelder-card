@@ -31,12 +31,16 @@ Sichere vor Updates deine HA-Konfiguration. Aktualisiere die Karte im Marketplac
 
 Das Backend arbeitet auch weiter, wenn die Anzeige ausgeblendet oder die Karte aus dem Dashboard entfernt wird. Die Vernetzung ist eine zusätzliche softwarebasierte Warnfunktion. Die lokale Rauchwarnfunktion und eine zertifizierte Warnanlage bleiben maßgeblich. Eine HA-Serviceübermittlung bestätigt die akustische Wirkung nicht. [Sicherheitsgrenzen und Neustartverhalten](SPEC.md#automatische-alarmvernetzung)
 
+Erkannte manuelle Sirenentests werden von der Vernetzung nicht weitergeleitet. Administratoren können abgeschlossene Ereignisse über **Alarmvernetzung zurücksetzen** im Dashboard oder über die gleichnamige native HA-Button-Entität freigeben. Ein bestätigter Stopp für **alle freigegebenen Melder** fordert anschließend ebenfalls eine globale Rücksetzung an. Aktive und unklare Ereignisse bleiben bis zur gemeldeten Entwarnung geschützt. Regeln und Freigaben bleiben erhalten.
+
 ## Einrichtung
 
 1. Öffne dein Dashboard im Bearbeitungsmodus und füge die **Rauchmelder Card** hinzu.
 2. Füge im Karteneditor einen Melder hinzu und suche das zugehörige Home-Assistant-Gerät. Prüfe die erkannten Entitäten und ergänze fehlende Zuordnungen über die Suche. Die Rauchentität liefert den tatsächlichen Rauchzustand.
 3. Benenne Geräte und Räume. Platziere sie für Desktop und Handy auf dem Hausbild oder gib ihre Position in Prozent ein. Neue Karten starten mit neun Raumlabels für das mitgelieferte Haus. Bestehende Karten können sie unter **Haus und Raumpositionen** übernehmen. Räume lassen sich auch ohne Melder anzeigen. Speichere deine Änderungen im Dashboard.
 4. Stelle die Altersschwelle passend zum Meldeintervall deiner Geräte ein. Bei Bedarf lässt sich die Sirenenbedienung gezielt freigeben. Ein bestätigter **Sirene stoppen**-Befehl wird bei unterstützten Meldern unabhängig vom gemeldeten Alarmstatus an Home Assistant übermittelt. Das Gerät entscheidet über die Stummschaltung. Die lokale Rauchwarnfunktion bleibt maßgeblich.
+
+Mit **Sirenenstatus abfragen** können HA-Administratoren die gewählten Melder einmalig über HA abfragen. Die Karte ermittelt das Geräte-Topic aus MQTT-Discovery. Ist die Zuordnung unvollständig, kann sie pro Melder im Editor ausdrücklich bestätigt werden. Die Rückmeldung zeigt, welche Abfragen HA angenommen hat. Sirenen- und Rauchzustände stammen weiterhin aus den jeweiligen Entitäten. [Topic-Zuordnung und Rückmeldungen](SPEC.md#manuelle-sirenenstatus-abfrage)
 
 Unter **Visueller Statustest** kannst du Farben, Animationen und Alarmanlagenzustände in einer separaten, vergrößerbaren Vorschau simulieren. Weise einzelnen Meldern unterschiedliche Zustände zu, um gemischte Szenarien zu sehen. Die Vorschau löst keine Gerätebefehle aus. Die Batteriesimulation ist separat wählbar. Die große Vorschau öffnet sich am Handy als bildschirmfüllender Dialog. Am Desktop öffnet sie ein separates Fenster oder bei blockiertem Fenster einen Dialog. Den echten Geräteselbsttest findest du unter **Details & Einstellungen**.
 

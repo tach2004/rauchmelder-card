@@ -4,7 +4,7 @@ from .const import DOMAIN
 
 
 class ForwardingStore(Store):
-    """Store version 1.1 uses an alarm reservation map."""
+    """Store version 1.2 adds observed completion to the reservation map."""
 
     async def async_save(self, data):
         # HA Store can log an I/O failure and return. A reservation must be durable
@@ -19,10 +19,12 @@ class ForwardingStore(Store):
         self._write_completed = True
 
     async def _async_migrate_func(self, old_major_version, old_minor_version, old_data):
-        if old_major_version == 1 and old_minor_version == 0:
-            return {**old_data, "journal": old_data.get("journal", {})}
+        if old_major_version == 1 and old_minor_version in (0, 1):
+            journal = {owner: [*record, "legacy", False, False]
+                       for owner, record in old_data.get("journal", {}).items()}
+            return {**old_data, "journal": journal}
         return await super()._async_migrate_func(old_major_version, old_minor_version, old_data)
 
 
 def store_for(hass):
-    return ForwardingStore(hass, 1, DOMAIN, minor_version=1, private=True, atomic_writes=True)
+    return ForwardingStore(hass, 1, DOMAIN, minor_version=2, private=True, atomic_writes=True)

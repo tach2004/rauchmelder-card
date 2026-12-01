@@ -10,17 +10,20 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from homeassistant import bootstrap, config_entries, loader
+from homeassistant import auth, bootstrap, config_entries, loader
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+from homeassistant.components.mqtt import debug_info, services as mqtt_services
+from homeassistant.components.mqtt.const import ATTR_DISCOVERY_PAYLOAD
 import voluptuous as vol
 from homeassistant.const import __version__
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
 
-from custom_components.rauchmelder_backend import DOMAIN, coordinator, websocket_api as api
+from custom_components.rauchmelder_backend import DOMAIN, coordinator, reservations, websocket_api as api
 
 
 class Connection:
@@ -51,12 +54,13 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         run_path("scripts/package-backend.py")["package"](archive)
         with ZipFile(archive) as packed:
             self.assertIn(f"{DOMAIN}/manifest.json", packed.namelist())
-            self.assertEqual(len(packed.namelist()), 11)
+            self.assertEqual(len(packed.namelist()), 13)
             packed.extractall(root / "custom_components")
         self.hass = hass = HomeAssistant(str(root))
         hass.config_entries = config_entries.ConfigEntries(hass, {})
         loader.async_setup(hass)
         self.assertTrue(await bootstrap.async_load_base_functionality(hass))
+        hass.auth = await auth.auth_manager_from_config(hass, [], [])
         # Isolate WS handling from the HTTP listener. The real registry and
         # integration setup still handle flows, commands and storage.
         hass.http = SimpleNamespace(register_view=lambda view: None)
@@ -66,6 +70,9 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.guard = patch.object(coordinator, "RECONNECT_GUARD", 0)
         self.connected = patch.object(coordinator, "mqtt_connected", return_value=True)
         self.guard.start()
+        episode_guard = patch.object(reservations, "GUARD", 0)
+        episode_guard.start()
+        self.addCleanup(episode_guard.stop)
         self.connected.start()
         self.addCleanup(self.guard.stop)
         self.addCleanup(self.connected.stop)
@@ -78,6 +85,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.devices = [self.device(i) for i in range(4)]
         self.calls = []
         self.failure = None
+        self.echo = False
         self.slow = None
         self.blocked = asyncio.Event()
         self.continue_slow = asyncio.Event()
@@ -90,6 +98,9 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
                 await self.continue_slow.wait()
             if target == self.failure:
                 raise RuntimeError("synthetic delivery error")
+            if self.echo and call.context.user_id and call.data["option"] != "stop":
+                number = next(i for i, device in enumerate(self.devices) if device["alarm"] == target)
+                self.report(number, "siren", call.data["option"])
 
         hass.services.async_register("select", "select_option", service)
         self.panel = er.async_get(hass).async_get_or_create(
@@ -171,7 +182,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
         self.engine = self.entry.runtime_data
         self.assertTrue(self.engine.config["enabled"])
-        self.assertIn(self.devices[1]["device"], self.engine.journal)
+        self.assertIn(self.devices[1]["device"], self.engine.reservations.records)
         await self.settle()
         self.assertEqual(len(self.calls), 1)
 
@@ -312,12 +323,11 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(coordinator, "RECONNECT_GUARD", 15):
             async_dispatcher_send(self.hass, "mqtt_connection_state", True)
             await self.hass.async_block_till_done()
-        self.report(0, "smoke", "on")
+        self.report(0, "smoke", "on", restored=True)
         await self.settle()
         self.assertEqual(self.calls, [])
-        self.engine.ready_at = 0
         self.slow = self.devices[1]["alarm"]
-        self.report(0, "smoke", "off")
+        self.report(0, "smoke", "off", restored=False)
         self.report(0, "smoke", "on")
         try:
             await asyncio.wait_for(self.blocked.wait(), 2)
@@ -339,6 +349,199 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
             await self.settle()
         self.assertEqual(self.calls, [])
         self.assertEqual(self.engine.snapshot()["status"], "configuration_error")
+
+    async def test_native_manual_intent_fast_and_delayed_after_completion(self):
+        admin = await self.hass.auth.async_create_user("Demoadmin", group_ids=[GROUP_ID_ADMIN])
+        context = Context(user_id=admin.id)
+        await self.save(*(self.rule(option, 0, 1) for option in ("fire", "pre_alarm", "burglar")),
+                        self.rule("fire", 1, 0), self.rule("smoke", 0, 2))
+        for option in ("fire", "pre_alarm", "burglar"):
+            self.echo = option != "pre_alarm"
+            offset = len(self.calls)
+            await self.hass.services.async_call("select", "select_option", {
+                "entity_id": self.devices[0]["alarm"], "option": option,
+            }, blocking=True, context=context)
+            await self.settle()
+            if not self.echo:
+                # The echo lacks the context of the original HA service.
+                self.report(0, "siren", option)
+                await self.settle()
+            self.assertEqual(self.calls[offset:], [(self.devices[0]["alarm"], option)])
+            self.report(0, "siren", "clear")
+            await self.settle()
+            self.assertNotIn(self.devices[0]["device"], self.engine.reservations.records)
+        switch = er.async_get(self.hass).async_get_or_create(
+            "switch", "mqtt", "demo_self_test_zigbee2mqtt", suggested_object_id="demo_test",
+            device_id=self.devices[0]["device"],
+        ).entity_id
+
+        async def self_test(_call):
+            self.report(0, "siren", "self_test")
+            self.report(0, "siren", "fire")
+
+        self.hass.services.async_register("switch", "turn_on", self_test)
+        await self.hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True, context=context)
+        await self.settle()
+        self.assertEqual(len(self.calls), 3)
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual(self.calls[-1], (self.devices[2]["alarm"], "fire"))
+        self.report(0, "smoke", "off")
+        self.report(0, "siren", "silenced")
+        await self.settle()
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.assertEqual(self.calls[-1], (self.devices[1]["alarm"], "fire"))
+
+    async def test_reset_api_native_button_pending_and_recovery(self):
+        await self.save(self.rule("fire", 0, 1), self.rule("fire", 1, 0))
+        self.failure = self.devices[1]["alarm"]
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.report(1, "siren", "unavailable")
+        command, schema = self.hass.data["websocket_api"][DOMAIN + "/reset"]
+        request = schema({"id": 13, "type": DOMAIN + "/reset", "api": 1})
+        with self.assertRaises(Unauthorized):
+            command(self.hass, Connection(False), request)
+        administrator = Connection(True)
+        command(self.hass, administrator, request)
+        await self.settle()
+        self.assertEqual(administrator.messages[-1], (13, {"cleared": 0, "pending": 2}))
+        original_rules = deepcopy(self.engine.config)
+        await self.hass.config_entries.async_reload(self.entry.entry_id)
+        self.engine = self.entry.runtime_data
+        self.assertEqual(self.engine.config, original_rules)
+        self.assertEqual(self.engine.snapshot()["reset"], {"cleared": 0, "pending": 2})
+        registry = er.async_get(self.hass)
+        entity = registry.async_get_entity_id("button", DOMAIN, DOMAIN + "_reset")
+        self.assertEqual(registry.async_get(entity).original_name, "Alarmvernetzung zurücksetzen")
+        self.assertTrue(self.hass.states.get(entity).attributes["friendly_name"].endswith("Alarmvernetzung zurücksetzen"))
+        button_owner = dr.async_get(self.hass).async_get(registry.async_get(entity).device_id)
+        self.assertIn((DOMAIN, DOMAIN), button_owner.identifiers)
+        admin = await self.hass.auth.async_create_user("Demoadmin", group_ids=[GROUP_ID_ADMIN])
+        user = await self.hass.auth.async_create_user("Demobenutzer", group_ids=[GROUP_ID_USER])
+        with self.assertRaises(Unauthorized):
+            await self.hass.services.async_call("button", "press", {"entity_id": entity}, blocking=True,
+                                                context=Context(user_id=user.id))
+        await self.hass.services.async_call("button", "press", {"entity_id": entity}, blocking=True,
+                                            context=Context(user_id=admin.id))
+        self.report(1, "siren", "fire")
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.assertEqual(len(self.calls), 1)
+        self.report(1, "siren", "silenced")
+        self.report(0, "siren", "clear")
+        await self.settle()
+        self.assertEqual(self.engine.snapshot()["reset"], {"cleared": 2, "pending": 0})
+        await self.hass.config_entries.async_reload(self.entry.entry_id)
+        self.engine = self.entry.runtime_data
+        self.assertEqual(self.engine.snapshot()["reset"], {"cleared": 2, "pending": 0})
+        self.failure = None
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.assertEqual(self.calls, [(self.devices[1]["alarm"], "fire")] * 2)
+
+    async def test_query_is_registered_before_service_echo_and_smoke_stays_independent(self):
+        await self.save(self.rule("fire", 0, 1), self.rule("smoke", 0, 2))
+        topic = "demo-zigbee/Demomelder A/get"
+        queries = []
+
+        async def publish(topic, payload, qos, retain, **_kwargs):
+            queries.append({"topic": topic, "payload": payload, "qos": qos, "retain": retain})
+            self.report(0, "siren", "fire")
+
+        admin = await self.hass.auth.async_create_user("Demoadmin", group_ids=[GROUP_ID_ADMIN])
+        user = await self.hass.auth.async_create_user("Demobenutzer", group_ids=[GROUP_ID_USER])
+        self.hass.config.components.add("mqtt")
+        self.hass.data[mqtt_services.DATA_MQTT] = SimpleNamespace(
+            client=SimpleNamespace(async_publish=publish), debug_info_entities={}, debug_info_triggers={}
+        )
+        base = topic.removesuffix("/get")
+        debug_info.add_entity_discovery_data(self.hass, {
+            ATTR_DISCOVERY_PAYLOAD: {"~": base, "cmd_t": "~/set/alarm"},
+        }, self.devices[0]["alarm"])
+        debug_info.add_entity_discovery_data(self.hass, {
+            ATTR_DISCOVERY_PAYLOAD: {"stat_t": base},
+        }, self.devices[0]["siren"])
+        mqtt_services.async_setup_services(self.hass)
+        request = {"topic": topic, "payload": '{"alarm":""}', "retain": False, "qos": 0}
+        with patch.object(mqtt_services, "mqtt_config_entry_enabled", return_value=True):
+            with self.assertRaises(Unauthorized):
+                await self.hass.services.async_call("mqtt", "publish", request, blocking=True,
+                                                    context=Context(user_id=user.id))
+            self.assertEqual(queries, [])
+            self.assertEqual(self.engine.reservations.records, {})
+            for _ in range(2):
+                await self.hass.services.async_call("mqtt", "publish", request, blocking=True,
+                                                    context=Context(user_id=admin.id))
+            await self.settle()
+        self.assertEqual(queries, [request, request])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.engine.reservations.records), 1)
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual(self.calls, [(self.devices[2]["alarm"], "fire")])
+        self.report(0, "smoke", "off")
+        self.report(0, "siren", "clear")
+        await self.settle()
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.assertEqual(self.calls[-1], (self.devices[1]["alarm"], "fire"))
+
+    async def test_legacy_journal_migration_and_native_manual_stop_while_disabled(self):
+        rules = [self.rule("fire", 0, 1)]
+        await self.save(*rules, enabled=False)
+        owner = self.devices[0]["device"]
+        await Store(self.hass, 1, DOMAIN, minor_version=1).async_save({
+            "config": self.engine.config, "journal": {owner: [3, 100]},
+        })
+        await self.hass.config_entries.async_reload(self.entry.entry_id)
+        self.engine = self.entry.runtime_data
+        self.assertEqual(self.engine.config["rules"], rules)
+        self.assertEqual(self.engine.reservations.records[owner][2], "legacy")
+        self.report(0, "siren", "fire")
+        self.report(0, "smoke", "on")
+        await self.hass.services.async_call("select", "select_option", {
+            "entity_id": self.devices[0]["alarm"], "option": "stop",
+        }, blocking=True)
+        await self.settle()
+        self.assertEqual(self.calls, [(self.devices[0]["alarm"], "stop")])
+        self.assertEqual((await self.engine.reset_events())["pending"], 1)
+        self.report(0, "smoke", "off")
+        self.report(0, "siren", "silenced")
+        await self.settle()
+        self.assertEqual(self.engine.snapshot()["reset"], {"cleared": 1, "pending": 0})
+
+    async def test_reset_waits_for_guard_and_a_new_quiet_report_without_active_echo(self):
+        await self.save(self.rule("smoke", 0, 1), self.rule("fire", 1, 0))
+        self.failure = self.devices[1]["alarm"]
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual((await self.engine.reset_events())["pending"], 2)
+        self.report(0, "smoke", "off")
+        self.report(0, "siren", "clear")
+        with patch.object(reservations, "GUARD", 8):
+            self.report(1, "siren", "clear")
+            await self.settle()
+            self.assertEqual(self.engine.snapshot()["reset"], {"cleared": 1, "pending": 1})
+        self.report(1, "siren", "clear")  # Same value still fires real HA state_reported.
+        await self.settle()
+        self.assertEqual(self.engine.snapshot()["reset"], {"cleared": 2, "pending": 0})
+
+    async def test_failed_delivery_closes_after_a_fresh_quiet_report_without_reset(self):
+        await self.save(self.rule("smoke", 0, 1), self.rule("fire", 1, 0))
+        self.failure = self.devices[1]["alarm"]
+        self.report(0, "smoke", "on")
+        await self.settle()
+        owner = self.devices[1]["device"]
+        self.assertEqual(self.engine.reservations.records[owner][2], "failed")
+        self.report(1, "siren", "clear")
+        await self.settle()
+        self.assertNotIn(owner, self.engine.reservations.records)
+        self.report(0, "smoke", "off")
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual(self.calls, [(self.devices[1]["alarm"], "fire"), (self.devices[0]["alarm"], "fire")])
 
 
 class MarketplaceTests(unittest.TestCase):
