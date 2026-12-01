@@ -1,0 +1,11 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Rauchmelder Backend installieren",
+        "description": "Die Vernetzung ist zunächst deaktiviert. Konfiguriere die Regeln anschließend ausdrücklich im Karteneditor."
+      }
+    },
+    "abort": {"already_configured": "Das Backend ist bereits installiert."}
+  }
+}

@@ -16,6 +16,8 @@ namespace Rauchmelder {
     private previewBattery = '';
     private pendingRegistryDraw = false;
     private previewAir: AirGrade = 'unknown';
+    private previewRelay: RelayExample = 'disabled';
+    private relayEditor = new RelayEditor(()=>({hass:this.source,config:this.c}));
     private previewDialog?: HTMLDialogElement;
     private dialogPreview?: Card;
     private previewWindow?: Window;
@@ -38,15 +40,16 @@ namespace Rauchmelder {
     set hass(value: Hass) {
       const previous = this.ha;
       this.ha = value;
-      if (this.isConnected) this.loadRegistry();
+      if (this.isConnected) { this.loadRegistry(); this.relayEditor.connect(); }
       if (!previous || previous.devices !== value.devices || previous.entities !== value.entities) {
         this.refreshRegistryEditor();
       }
     }
 
-    connectedCallback() { this.loadRegistry(); this.draw(); }
+    connectedCallback() { this.loadRegistry(); this.relayEditor.connect(); this.draw(); }
     disconnectedCallback() {
       this.registry.reset();
+      this.relayEditor.disconnect();
       this.closeLargePreview();
       this.previewActive = false;
       this.pendingRegistryDraw = false;
@@ -507,7 +510,7 @@ namespace Rauchmelder {
 
     private applyPreview(preview: Card) {
       preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id,this.previewStates.get(device.id) ?? 'ok'])),
-        this.previewPanel || undefined,this.previewAir,this.previewBattery === '' ? undefined : Number(this.previewBattery));
+        this.previewPanel || undefined,this.previewAir,this.previewBattery === '' ? undefined : Number(this.previewBattery),this.previewRelay);
     }
 
     private updatePreviews(area: HTMLElement) {
@@ -523,6 +526,7 @@ namespace Rauchmelder {
       this.previewPanel = '';
       this.previewBattery = '';
       this.previewAir = 'unknown';
+      this.previewRelay = 'disabled';
     }
 
     private closePreviewWindow() {
@@ -689,6 +693,12 @@ namespace Rauchmelder {
           this.previewBattery = value;
           this.updatePreviews(area);
         });
+      const relay = this.select('Alarmvernetzung simulieren','preview-relay',this.previewRelay,
+        relayExamples.map(key=>({key,name:key==='partial' ? 'Teilweise fehlgeschlagen' : key==='disabled' ? 'Deaktiviert' :
+          key==='not_installed' ? 'Backend nicht verfügbar' : relayKinds[key][0]+' · übermittelt'})), value=>{
+          this.previewRelay = value as RelayExample;
+          this.updatePreviews(area);
+        });
       const tools = el('div','tools');
       tools.append(
         this.action('expand-preview','Große Vorschau öffnen', () => this.openLargePreview()),
@@ -707,7 +717,7 @@ namespace Rauchmelder {
       const frame = el('div','preview-frame');
       const preview = this.makePreview();
       frame.append(preview);
-      area.append(banner,group,selectors,panel,air,battery,tools,frame);
+      area.append(banner,group,selectors,panel,air,battery,relay,tools,frame);
       return area;
     }
 
@@ -755,7 +765,10 @@ namespace Rauchmelder {
           v=>{this.c.panel_controls=v;this.save();}),
         ...this.c.devices.map(device=>this.check(device.name + ' in Sammelbefehle einbeziehen','group-enabled',
           device.group_enabled !== false,v=>{device.group_enabled=v;this.save();})));
-      form.append(devices,general,desktop,mobile,this.positions(),thresholds,alarm,visual);
+      const relay = this.section('relay','Automatische Alarmvernetzung',
+        this.check('Vernetzungsstatus auf dieser Karte anzeigen','show_relay',this.c.show_relay,
+          value=>{this.c.show_relay=value;this.save();}),this.relayEditor.mount());
+      form.append(devices,general,desktop,mobile,this.positions(),thresholds,alarm,relay,visual);
       const previousForm = this.root.querySelector('.form');
       if (previousForm) previousForm.replaceWith(form);
       else {

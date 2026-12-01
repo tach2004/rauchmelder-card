@@ -182,6 +182,11 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .alarm-title>.icon { width:1.8em; height:1.8em }
 .alarm-title small,.alarm-report small { display:block; margin-top:.1em }
 .alarm-report { padding-left:1em; border-left:1px solid #45616b }
+.relay { padding:.65em .87em }
+.relay > small { display:block }
+.relay-history { margin-top:.4em }
+.relay-event { margin:.4em 0; border-top:1px solid var(--border); padding-top:.35em; }
+.relay-event ul { margin:.3em 0; padding-inline-start:1.35em }
 .alarm-status { color:var(--status); font-size:.92em }
 .alarm-actions,.single-actions { display:flex; align-items:center; gap:.48em; flex-wrap:wrap }
 .group-targets { flex-basis:100% }

@@ -27,6 +27,9 @@ namespace Rauchmelder {
     private previewPanel?: string;
     private previewAir?: Record<AirField,State>;
     private previewBattery?: State;
+    private previewRelay?: RelayExample;
+    private relay = new RelayConnection(()=>this.renderRelay());
+    private relayView?: HTMLElement;
     private connectionEpoch = 0;
     private disconnected = false;
     private requests = new Map<string, Request>();
@@ -58,11 +61,15 @@ namespace Rauchmelder {
       this.ids = [...new Set(this.c.devices.flatMap(d => Object.values(d.entities).concat(d.availability || []))
         .concat(this.c.alarm_panel || []))];
       this.build();
-      if (this.isConnected) this.loadRegistry();
+      if (this.isConnected) {
+        this.loadRegistry();
+        this.connectRelay();
+      }
     }
-    setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string, air: AirGrade = 'unknown', battery?: number) {
+    setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string, air: AirGrade = 'unknown', battery?: number, relay?: RelayExample) {
       const wasPreview = Boolean(this.preview), hadPanel = Boolean(this.previewPanel);
       this.preview = new Map(states);
+      this.previewRelay = relay;
       this.previewPanel = panel && Object.hasOwn(panelNames,panel) ? panel : undefined;
       const index = air === 'unknown' ? undefined : demoAirIndex[air];
       this.previewAir = index === undefined ? undefined : {
@@ -72,11 +79,13 @@ namespace Rauchmelder {
       this.previewBattery = battery === undefined ? undefined : {state:String(battery),attributes:{unit_of_measurement:'%'}};
       if (!wasPreview || hadPanel !== Boolean(this.previewPanel)) {
         this._h = undefined;
+        this.relay.disconnect();
         this.registry.reset();
         this.requests.clear();
         this.build();
       } else {
         this.refresh(true);
+        this.renderRelay();
       }
     }
 
@@ -91,7 +100,23 @@ namespace Rauchmelder {
       this._h = h;
       if (this.isConnected) {
         this.loadRegistry();
+        this.connectRelay();
         this.refresh();
+      }
+    }
+
+    private connectRelay() {
+      if (!this.preview && this.c.show_relay) this.relay.connect(this._h);
+      else this.relay.disconnect();
+    }
+
+    private renderRelay() {
+      if (!this.relayView) return;
+      if (this.preview) {
+        const demo = demoRelay(this.previewRelay ?? 'disabled');
+        relayDashboard(this.relayView,demo.state,demo.snapshot);
+      } else {
+        relayDashboard(this.relayView,this.relay.state,this.relay.snapshot,this._h);
       }
     }
 
@@ -103,6 +128,7 @@ namespace Rauchmelder {
     connectedCallback() {
       if (!this.root.childElementCount) this.build();
       this.loadRegistry();
+      this.connectRelay();
       this.refresh(true);
       if (!this.preview) this.timer = setInterval(() => this.refresh(true), 30000);
     }
@@ -111,6 +137,7 @@ namespace Rauchmelder {
       this.timer = undefined;
       this.connectionEpoch++;
       this.registry.reset();
+      this.relay.disconnect();
       this.requests.clear();
     }
     private refresh(force = false) {
@@ -823,6 +850,11 @@ namespace Rauchmelder {
       card.append(this.header(), this.overview(), upper, this.overviewTiles(), this.alarm());
       const panel = this.alarmPanel();
       if (panel) card.append(panel);
+      this.relayView = c.show_relay ? el('section','panel relay') : undefined;
+      if (this.relayView) {
+        card.append(this.relayView);
+        this.renderRelay();
+      }
       this.root.replaceChildren(style, card, this.dialogs);
       this.refresh(true);
     }

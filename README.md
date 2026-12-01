@@ -6,15 +6,30 @@ Die Rauchmelder-Zentrale zeigt, welcher Melder Rauch meldet, wann er zuletzt err
 
 *Browseransicht mit Demodaten.*
 
-## Installation mit HACS
+## Installation
 
-1. Öffne in HACS die **Benutzerdefinierten Repositories** und füge `https://github.com/tach2004/rauchmelder-card` in der Kategorie **Dashboard** hinzu.
-2. Lade die gewünschte veröffentlichte Version der **Rauchmelder Card** herunter.
-3. Prüfe unter **Einstellungen → Dashboards → Ressourcen**, ob `/hacsfiles/rauchmelder-card/rauchmelder-card.js` als **JavaScript-Modul** eingetragen ist. Ergänze den Eintrag bei Bedarf und lade die Seite neu.
+Die Rauchmelder Card besteht aus einer eigenständigen Dashboard-Karte und einer optionalen Backend-Integration. Die Karte übernimmt Anzeige, manuelle Bedienung und Konfiguration. Das Backend kann ausgewählte Alarme auch bei geschlossenem Dashboard an weitere Melder weiterleiten.
 
-## Manuelle Installation
+**1. Rauchmelder-Card**
 
-Lade `rauchmelder-card.js` aus dem gewünschten Release. Bei einem Release ohne separaten JS-Download findest du die Datei unter `dist/` im Quellarchiv. Kopiere sie nach `www/rauchmelder-card.js` im Home-Assistant-Konfigurationsverzeichnis. Trage `/local/rauchmelder-card.js` als Dashboard-Ressource vom Typ **JavaScript-Modul** ein und lade die Seite neu. [Veröffentlichte Versionen](https://github.com/tach2004/rauchmelder-card/releases)
+Öffne in Home Assistant ab 2026.11 **Einstellungen → Marketplace**, füge `https://github.com/tach2004/rauchmelder-card` per Link mit dem Inhaltstyp **Dashboard** hinzu und installiere die Karte. Lade den Browser neu. Prüfe bei Bedarf die JavaScript-Modulressource `/local/community/rauchmelder-card/rauchmelder-card.js`. Ältere HACS-Installationen können ihre bestehende Ressource beibehalten. [Home Assistant Marketplace](https://www.home-assistant.io/integrations/marketplace/)
+
+Für die manuelle Karteninstallation kopiere `dist/rauchmelder-card.js` aus dem Release-Quellarchiv nach `www/rauchmelder-card.js`. Trage `/local/rauchmelder-card.js` als JavaScript-Modulressource ein und lade den Browser neu. [Veröffentlichte Versionen](https://github.com/tach2004/rauchmelder-card/releases)
+
+**2. Optionales Rauchmelder-Backend**
+
+Das Backend für die automatische Vernetzung wird manuell installiert. In Home Assistant 2026.11.3 ist dieses Repository im Marketplace als Dashboard registriert.
+
+1. Lade das **Quellarchiv derselben Release-Version** herunter und entpacke es.
+2. Kopiere daraus `custom_components/rauchmelder_backend/` vollständig nach `/config/custom_components/rauchmelder_backend/`, etwa über Samba oder Studio Code Server. `manifest.json` liegt unmittelbar in diesem Verzeichnis.
+3. Starte Home Assistant neu. Öffne **Einstellungen → Geräte & Dienste → Integration hinzufügen** und wähle **Rauchmelder Backend**.
+4. Öffne als Administrator den Karteneditor und richte unter **Automatische Alarmvernetzung** die gewünschten Quellen und Ziele ein. Vernetzung und neue Regeln starten deaktiviert. Speichere die Einstellungen ausdrücklich.
+
+**3. Aktualisierung und Deinstallation**
+
+Sichere vor Updates deine HA-Konfiguration. Aktualisiere die Karte im Marketplace. Bei Backend-Updates ersetze die Integrationsdateien durch die passende Version aus demselben Quellarchiv und starte Home Assistant neu. Lokale Regeln bleiben bei einem Dateiupdate erhalten. Zum Abschalten deaktiviere die Vernetzung im Editor oder die Integration unter **Geräte & Dienste**. Entferne dort die Integration, um ihre Regeln zu löschen. Anschließend kannst du das Integrationsverzeichnis entfernen und Home Assistant neu starten.
+
+Das Backend arbeitet auch weiter, wenn die Anzeige ausgeblendet oder die Karte aus dem Dashboard entfernt wird. Die Vernetzung ist eine zusätzliche softwarebasierte Warnfunktion. Die lokale Rauchwarnfunktion und eine zertifizierte Warnanlage bleiben maßgeblich. Eine HA-Serviceübermittlung bestätigt die akustische Wirkung nicht. [Sicherheitsgrenzen und Neustartverhalten](SPEC.md#automatische-alarmvernetzung)
 
 ## Einrichtung
 

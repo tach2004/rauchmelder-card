@@ -163,6 +163,18 @@ try {
           hass.states[device.entities.battery].state=['97','25','15','unknown'][index];
         });
         hass.states[devices[1].entities.siren_state].state='silenced';
+        for (const device of devices) {
+          hass.states[device.entities.smoke].attributes.friendly_name=device.name;
+          hass.states[device.entities.alarm].attributes.friendly_name=device.name;
+        }
+        hass.user={is_admin:true};
+        hass.connection={connected:true,async subscribeMessage(receive){
+          const targets=devices.slice(1,3).map(device=>device.entities.alarm);
+          receive({status:'active',api:1,version:'0.1.0',revision:'demo',config:{enabled:true,rules:[]},active_sources:[],
+            events:[{id:'demo',source:devices[0].entities.smoke,event:'smoke',time:new Date(Date.now()).toISOString(),tone:'fire',
+              targets,results:{[targets[0]]:{outcome:'sent'},[targets[1]]:{outcome:'skipped',reason:'unavailable'}}}]});
+          return ()=>{};
+        }};
         card.hass=hass;
         await Promise.all(Array.from(card.shadowRoot.images || card.shadowRoot.querySelectorAll('img'),img=>img.decode()));
         window.scrollTo(0,0);

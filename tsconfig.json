@@ -17,6 +17,7 @@
     "src/ui.ts",
     "src/styles.ts",
     "src/editor-styles.ts",
+    "src/relay.ts",
     "src/editor.ts",
     "src/card.ts"
   ]

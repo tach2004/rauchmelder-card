@@ -1,0 +1,14 @@
+{
+  "domain": "rauchmelder_backend",
+  "name": "Rauchmelder Backend",
+  "version": "0.1.0",
+  "documentation": "https://github.com/tach2004/rauchmelder-card",
+  "issue_tracker": "https://github.com/tach2004/rauchmelder-card/issues",
+  "codeowners": ["@tach2004"],
+  "config_flow": true,
+  "dependencies": ["websocket_api"],
+  "after_dependencies": ["mqtt"],
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "requirements": []
+}

@@ -1,0 +1,370 @@
+"""Isolated Home Assistant 2026.11.3 regression tests. No network or physical devices."""
+import asyncio
+import ast
+from copy import deepcopy
+from pathlib import Path
+from runpy import run_path
+from zipfile import ZipFile
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from homeassistant import bootstrap, config_entries, loader
+import voluptuous as vol
+from homeassistant.const import __version__
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import Unauthorized
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.storage import Store
+from homeassistant.util.file import WriteError
+
+from custom_components.rauchmelder_backend import DOMAIN, coordinator, websocket_api as api
+
+
+class Connection:
+    """Capture HA WebSocket messages without sending them over a socket."""
+
+    def __init__(self, admin):
+        self.user = SimpleNamespace(is_admin=admin)
+        self.subscriptions = {}
+        self.messages = []
+
+    def send_result(self, *args):
+        self.messages.append(args)
+
+    def send_message(self, message):
+        self.messages.append(message)
+
+    def send_error(self, *args):
+        self.messages.append(args)
+
+
+class ForwardingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.assertEqual(__version__, "2026.11.3")
+        self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        archive = root / "backend.zip"
+        run_path("scripts/package-backend.py")["package"](archive)
+        with ZipFile(archive) as packed:
+            self.assertIn(f"{DOMAIN}/manifest.json", packed.namelist())
+            self.assertEqual(len(packed.namelist()), 11)
+            packed.extractall(root / "custom_components")
+        self.hass = hass = HomeAssistant(str(root))
+        hass.config_entries = config_entries.ConfigEntries(hass, {})
+        loader.async_setup(hass)
+        self.assertTrue(await bootstrap.async_load_base_functionality(hass))
+        # Isolate WS handling from the HTTP listener. The real registry and
+        # integration setup still handle flows, commands and storage.
+        hass.http = SimpleNamespace(register_view=lambda view: None)
+        hass.config.components.add("http")
+        await loader.async_get_integration(hass, DOMAIN)
+        await hass.async_start()
+        self.guard = patch.object(coordinator, "RECONNECT_GUARD", 0)
+        self.connected = patch.object(coordinator, "mqtt_connected", return_value=True)
+        self.guard.start()
+        self.connected.start()
+        self.addCleanup(self.guard.stop)
+        self.addCleanup(self.connected.stop)
+        flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        self.assertEqual(flow["type"], "form")
+        done = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+        self.entry = done["result"]
+        self.assertEqual(self.entry.state, config_entries.ConfigEntryState.LOADED)
+        self.engine = self.entry.runtime_data
+        self.devices = [self.device(i) for i in range(4)]
+        self.calls = []
+        self.failure = None
+        self.slow = None
+        self.blocked = asyncio.Event()
+        self.continue_slow = asyncio.Event()
+
+        async def service(call):
+            target = call.data["entity_id"]
+            self.calls.append((target, call.data["option"]))
+            if target == self.slow:
+                self.blocked.set()
+                await self.continue_slow.wait()
+            if target == self.failure:
+                raise RuntimeError("synthetic delivery error")
+
+        hass.services.async_register("select", "select_option", service)
+        self.panel = er.async_get(hass).async_get_or_create(
+            "alarm_control_panel", "manual", "demo_panel", suggested_object_id="demo_panel"
+        ).entity_id
+        hass.states.async_set(self.panel, "disarmed")
+        await hass.async_block_till_done()
+
+    async def asyncTearDown(self):
+        if self.hass.config_entries.async_get_entry(self.entry.entry_id):
+            await self.hass.config_entries.async_remove(self.entry.entry_id)
+        await self.hass.async_stop(force=True)
+
+    def device(self, number):
+        name = f"demo_device_{number}"
+        owner = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.entry.entry_id, identifiers={("mqtt", name)}, name="Demomelder"
+        ).id
+        output = {"device": owner}
+        for field, role, domain, value, attrs in (
+            ("smoke", "smoke", "binary_sensor", "off", {"device_class": "smoke"}),
+            ("siren", "siren_state", "sensor", "clear", {}),
+            ("alarm", "alarm", "select", "unknown", {"options": ["fire", "pre_alarm", "burglar", "stop"]}),
+        ):
+            key = name + "_" + role
+            entity = er.async_get(self.hass).async_get_or_create(
+                domain, "mqtt", key, suggested_object_id=key, device_id=owner
+            ).entity_id
+            output[field] = entity
+            self.hass.states.async_set(entity, value, attrs)
+        return output
+
+    def rule(self, kind, source, *targets, enabled=True):
+        return {"id": f"rule_{kind}_{source}", "event": kind, "enabled": enabled, "allow_siren": True,
+                "source": self.panel if kind == "panel" else self.devices[source],
+                "targets": [self.devices[i] for i in targets]}
+
+    async def save(self, *rules, enabled=True):
+        return await self.engine.save({"enabled": enabled, "rules": list(rules)}, self.engine.revision)
+
+    async def settle(self):
+        await self.hass.async_block_till_done()
+        if self.engine.flush_handle is not None:
+            self.engine.flush_handle.cancel()
+            self.engine.flush()
+        await self.hass.async_block_till_done(wait_background_tasks=True)
+
+    def report(self, device, field, value, **attributes):
+        entity = self.devices[device][field]
+        old = self.hass.states.get(entity)
+        self.hass.states.async_set(entity, value, {**(dict(old.attributes) if old else {}), **attributes})
+
+    async def test_config_flow_permissions_revision_and_persistence(self):
+        self.assertEqual(self.engine.snapshot()["status"], "disabled")
+        flow = await self.hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        self.assertEqual(flow["reason"], "already_configured")
+        revision = self.engine.revision
+        await self.save(self.rule("smoke", 0, 1))
+        with self.assertRaises(ValueError):
+            await self.engine.save({"enabled": False, "rules": []}, revision)
+        for command in (api.subscribe, api.save):
+            with self.assertRaises(Unauthorized):
+                command(self.hass, Connection(False), {"id": 1, "api": 1})
+        admin = Connection(True)
+        api.subscribe(self.hass, admin, {"id": 2, "api": 9})
+        self.assertEqual(admin.messages[-1][1], "incompatible_version")
+        for idx in (3, 4):
+            api.subscribe(self.hass, admin, {"id": idx, "api": 1})
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual(self.calls, [(self.devices[1]["alarm"], "fire")])
+        self.assertTrue(any(isinstance(message, dict) and message.get("type") == "event" for message in admin.messages))
+        messages = len(admin.messages)
+        admin.user.is_admin = False
+        self.engine.publish()
+        await self.hass.async_block_till_done()
+        self.assertEqual(len(admin.messages), messages)
+        self.assertFalse(self.engine.subscribers)
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        self.engine = self.entry.runtime_data
+        self.assertTrue(self.engine.config["enabled"])
+        self.assertIn(self.devices[1]["device"], self.engine.journal)
+        await self.settle()
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_echo_barrier_independent_smoke_and_all_native_tones(self):
+        await self.save(self.rule("smoke", 0, 1), self.rule("fire", 1, 0, 2),
+                        self.rule("smoke", 1, 2), self.rule("pre_alarm", 3, 2),
+                        self.rule("burglar", 3, 1), self.rule("panel", 0, 0))
+        self.report(3, "siren", "pre_alarm")
+        await self.settle()
+        self.assertEqual(self.calls[-1], (self.devices[2]["alarm"], "pre_alarm"))
+        self.report(3, "siren", "clear")
+        self.report(3, "siren", "burglar")
+        await self.settle()
+        self.assertEqual(self.calls[-1], (self.devices[1]["alarm"], "burglar"))
+        self.report(0, "smoke", "on")
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.assertEqual(self.calls[-1], (self.devices[1]["alarm"], "fire"))
+        self.report(1, "siren", "fire")
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual(len(self.calls), 3)
+        self.report(1, "smoke", "on")
+        await self.settle()
+        self.assertEqual(self.calls[-1], (self.devices[2]["alarm"], "fire"))
+        self.hass.states.async_set(self.panel, "armed_away")
+        await self.settle()
+        self.assertEqual(len(self.calls), 4)
+        self.hass.states.async_set(self.panel, "triggered")
+        await self.settle()
+        self.assertEqual(len(self.calls), 4)  # Rauch hat Vorrang am Ziel.
+        self.report(0, "smoke", "off")
+        self.report(0, "siren", "clear")
+        self.hass.states.async_set(self.panel, "armed_night")
+        self.hass.states.async_set(self.panel, "triggered")
+        await self.settle()
+        self.assertEqual(self.calls[-1], (self.devices[0]["alarm"], "burglar"), self.engine.snapshot()["events"])
+
+    async def test_partial_failures_unavailable_and_manual_clear(self):
+        await self.save(self.rule("smoke", 0, 1, 2, 3))
+        self.report(1, "alarm", "unavailable")
+        self.failure = self.devices[2]["alarm"]
+        self.report(0, "smoke", "on")
+        await self.settle()
+        outcomes = self.engine.snapshot()["events"][0]["results"]
+        self.assertEqual(outcomes[self.devices[1]["alarm"]]["reason"], "unavailable")
+        self.assertEqual(outcomes[self.devices[2]["alarm"]]["outcome"], "failed")
+        self.assertEqual(outcomes[self.devices[3]["alarm"]]["outcome"], "sent")
+        self.report(3, "siren", "fire")
+        self.report(3, "siren", "clear")
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual(len(self.calls), 2)
+        self.assertNotIn("stop", [option for _, option in self.calls])
+
+    async def test_activation_recovery_dedup_validation_and_unload(self):
+        self.report(0, "smoke", "on")
+        await self.save(self.rule("smoke", 0, 1))
+        self.report(0, "smoke", "unavailable")
+        self.report(0, "smoke", "on", restored=True)
+        self.report(0, "smoke", "off", restored=True)
+        self.report(0, "smoke", "on", restored=False)
+        await self.settle()
+        self.assertEqual(self.calls, [])
+        self.report(0, "smoke", "off")
+        self.report(0, "smoke", "on")
+        await self.save(enabled=False)
+        await self.settle()
+        self.assertEqual(self.calls, [])
+        invalid = deepcopy(self.rule("smoke", 0, 1))
+        invalid["targets"].append(invalid["targets"][0])
+        with self.assertRaises(vol.Invalid):
+            await self.save(invalid)
+        invalid["targets"] = [dict(self.devices[1], alarm=self.devices[2]["alarm"])]
+        with self.assertRaises(vol.Invalid):
+            await self.save(invalid)
+        self.assertTrue(await self.hass.config_entries.async_unload(self.entry.entry_id))
+        self.assertNotIn(DOMAIN, self.hass.data)
+        self.assertFalse(self.engine.listeners)
+
+
+    async def test_websocket_schema_and_registry_changes(self):
+        admin = Connection(True)
+        command, schema = self.hass.data["websocket_api"][DOMAIN + "/save"]
+        request = {"id": 8, "type": DOMAIN + "/save", "api": 1, "revision": self.engine.revision,
+                   "config": {"enabled": True, "rules": [self.rule("smoke", 0, 1, 2, 3)]}}
+        bad = deepcopy(request)
+        bad["config"]["rules"][0]["targets"][0]["alarm"] = "sensor.demo_unrelated"
+        with self.assertRaises(vol.Invalid):
+            schema(bad)
+        bad = deepcopy(request)
+        bad["config"]["rules"][0]["service"] = "demo_unrelated"
+        with self.assertRaises(vol.Invalid):
+            schema(bad)
+        command(self.hass, admin, schema(request))
+        await self.hass.async_block_till_done(wait_background_tasks=True)
+        self.assertTrue(admin.messages[-1][1]["config"]["enabled"])
+        command(self.hass, admin, schema(request))
+        await self.hass.async_block_till_done(wait_background_tasks=True)
+        self.assertEqual(admin.messages[-1][1], "conflict")
+        er.async_get(self.hass).async_remove(self.devices[1]["alarm"])
+        self.report(2, "alarm", "unknown", options=["stop"])
+        self.report(0, "smoke", "on")
+        await self.settle()
+        reasons = self.engine.snapshot()["events"][0]["results"]
+        self.assertEqual(reasons[self.devices[1]["alarm"]]["reason"], "registry")
+        self.assertEqual(reasons[self.devices[2]["alarm"]]["reason"], "option")
+        self.assertEqual(self.calls, [(self.devices[3]["alarm"], "fire")])
+        saved = await self.save(*self.engine.config["rules"], enabled=False)
+        self.assertEqual(saved["status"], "disabled")
+
+    async def test_untainted_fire_source_and_combined_race(self):
+        await self.save(self.rule("fire", 0, 1, 2), self.rule("fire", 1, 0), self.rule("smoke", 0, 1),
+                        self.rule("smoke", 3, 1, 2), self.rule("panel", 0, 1))
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.assertEqual(set(self.calls), {(self.devices[i]["alarm"], "fire") for i in [1, 2]})
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual(len(self.calls), 2)
+        self.report(0, "siren", "clear")
+        for i in (1, 2):
+            self.report(i, "siren", "fire")
+            self.report(i, "siren", "clear")
+        self.hass.states.async_set(self.panel, "triggered")
+        self.report(0, "siren", "fire")
+        self.report(0, "smoke", "on")
+        self.report(3, "smoke", "on")
+        await self.settle()
+        self.assertEqual(len(self.calls), 4)
+        self.assertTrue(all(option == "fire" for _, option in self.calls))
+
+    async def test_reconnect_and_independent_workers(self):
+        with patch.object(coordinator, "RECONNECT_GUARD", 15):
+            async_dispatcher_send(self.hass, "mqtt_connection_state", False)
+            await self.hass.async_block_till_done()
+        await self.save(self.rule("smoke", 0, 1, 2))
+        with patch.object(coordinator, "RECONNECT_GUARD", 15):
+            async_dispatcher_send(self.hass, "mqtt_connection_state", True)
+            await self.hass.async_block_till_done()
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual(self.calls, [])
+        self.engine.ready_at = 0
+        self.slow = self.devices[1]["alarm"]
+        self.report(0, "smoke", "off")
+        self.report(0, "smoke", "on")
+        try:
+            await asyncio.wait_for(self.blocked.wait(), 2)
+            for _ in range(50):
+                if (self.devices[2]["alarm"], "fire") in self.calls:
+                    break
+                await asyncio.sleep(.02)
+            self.assertIn((self.devices[2]["alarm"], "fire"), self.calls)
+            await self.save(enabled=False)
+        finally:
+            self.continue_slow.set()
+        await self.settle()
+        self.assertEqual(len(self.calls),2)
+
+    async def test_storage_write_failure_prevents_all_delivery(self):
+        await self.save(self.rule("smoke", 0, 1, 2))
+        with patch.object(Store, "_async_write_data", side_effect=WriteError("synthetic I/O failure")):
+            self.report(0, "smoke", "on")
+            await self.settle()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.engine.snapshot()["status"], "configuration_error")
+
+
+class MarketplaceTests(unittest.TestCase):
+    def test_dashboard_release_assets_and_source_tree_fallback(self):
+        # Exercise the actual installed Core downloader method with local GitHub fixtures.
+        import homeassistant
+        path = Path(homeassistant.__file__).parent / "components/marketplace/repositories/base.py"
+        ast_tree = ast.parse(path.read_text())
+        method = next(node for node in ast.walk(ast_tree)
+                      if isinstance(node, ast.FunctionDef) and node.name == "gather_files_to_download")
+        scope = {"FileInformation": lambda _url, name, _path: name, "ref_version": lambda ref: ref,
+                 "github_listed_release_asset": lambda **kwargs: kwargs["url"]}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"), scope)
+        gather = scope[method.name]
+        release = SimpleNamespace(tag_name="v0.1.0", assets=[])
+        repository = SimpleNamespace(ref="v0.1.0", releases=SimpleNamespace(objects=[release]),
+                                     data=SimpleNamespace(full_name="demo/dashboard"), should_try_releases=True,
+                                     gather_tree_files_to_download=lambda: ["dist/rauchmelder-card.js"])
+        self.assertEqual(gather(repository), ["dist/rauchmelder-card.js"])
+        def asset(name):
+            return SimpleNamespace(name=name, browser_download_url="https://example.com/" + name)
+        release.assets = [asset("rauchmelder-card.js"), asset("rauchmelder-backend.zip")]
+        self.assertEqual(gather(repository), ["rauchmelder-card.js", "rauchmelder-backend.zip"])
+        release.assets.pop()
+        self.assertEqual(gather(repository), ["rauchmelder-card.js"])
+
+
+if __name__ == "__main__":
+    unittest.main()

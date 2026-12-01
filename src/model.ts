@@ -20,7 +20,7 @@ namespace Rauchmelder {
       id?:string; name?:string | null; name_by_user?:string | null;
       model?:string | null; model_id?:string | null; manufacturer?:string | null;
     }>;
-    connected?: boolean; connection?: {connected?: boolean}; user?: {is_admin?:boolean};
+    connected?: boolean; connection?: {connected?: boolean; subscribeMessage?<T>(receive: (message:T)=>void, request:Record<string,unknown>):Promise<()=>void>}; user?: {is_admin?:boolean};
     callWS?<T>(request: Record<string, unknown>): Promise<T>;
     callService(domain:string, service:string, data:Record<string, unknown>): Promise<unknown>;
   };
@@ -89,7 +89,7 @@ namespace Rauchmelder {
   };
   export type Config = {
     type:string; title:string; house_image:string; devices:Device[]; rooms:Room[];
-    controls:boolean; animations:boolean; air_quality_rating:boolean; battery_warning:number; max_age_minutes:number;
+    controls:boolean; show_relay:boolean; animations:boolean; air_quality_rating:boolean; battery_warning:number; max_age_minutes:number;
     alarm_panel?:string; panel_controls:boolean; show_alarm_panel:boolean;
     desktop_width:number; desktop_font:number; desktop_tile_width:number;
     mobile_font:number; mobile_columns:1|2; mobile_compact:boolean;
@@ -197,7 +197,7 @@ namespace Rauchmelder {
     }));
     return {
       type:'custom:rauchmelder-card', title:typeof raw.title==='string' ? raw.title : 'Rauchmelder-Zentrale',
-      house_image:localImage(raw.house_image), devices, rooms, controls:raw.controls===true,
+      house_image:localImage(raw.house_image), devices, rooms, controls:raw.controls===true, show_relay:raw.show_relay!==false,
       animations:raw.animations!==false, air_quality_rating:raw.air_quality_rating!==false,
       battery_warning:bounded(raw.battery_warning,0,100,20),
       max_age_minutes:bounded(raw.max_age_minutes,0,10080,1500), panel_controls:raw.panel_controls===true, show_alarm_panel:raw.show_alarm_panel!==false,
