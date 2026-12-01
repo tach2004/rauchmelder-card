@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from homeassistant import auth, bootstrap, config_entries, loader
-from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY, GROUP_ID_USER
 from homeassistant.components.mqtt import debug_info, services as mqtt_services
 from homeassistant.components.mqtt.const import ATTR_DISCOVERY_PAYLOAD
 import voluptuous as vol
@@ -20,6 +20,7 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.service import entity_service_call
 from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
 
@@ -392,6 +393,94 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.report(0, "siren", "fire")
         await self.settle()
         self.assertEqual(self.calls[-1], (self.devices[1]["alarm"], "fire"))
+
+    async def test_manual_test_without_report_never_blocks_independent_smoke(self):
+        admin = await self.hass.auth.async_create_user("Demoadmin", group_ids=[GROUP_ID_ADMIN])
+        target = self.devices[1]["alarm"]
+        owner = self.devices[1]["device"]
+        await self.save(self.rule("smoke", 0, 1), self.rule("fire", 1, 0), self.rule("fire", 0, 1))
+
+        async def manual_test():
+            await self.hass.services.async_call("select", "select_option", {"entity_id": target, "option": "fire"},
+                                                blocking=True, context=Context(user_id=admin.id))
+
+        for failed in (True, False):
+            with self.subTest(failed=failed):
+                start = len(self.calls)
+                self.failure = target if failed else None
+                if failed:
+                    with self.assertRaises(RuntimeError):
+                        await manual_test()
+                else:
+                    await manual_test()
+                await self.settle()
+                record = self.engine.reservations.records[owner]
+                self.assertEqual((record[0], record[2]), (0, "manual"))
+                self.assertFalse(record[3])
+                self.assertEqual(self.hass.states.get(self.devices[1]["siren"]).state, "clear")
+                self.failure = None
+                self.report(0, "smoke", "on")
+                await self.settle()
+                # The delayed manual echo is indistinguishable from the automatic echo.
+                self.report(1, "siren", "fire")
+                self.report(0, "smoke", "on")
+                self.report(1, "siren", "fire")
+                await self.settle()
+                self.assertEqual(self.calls[start:], [(target, "fire")] * 2)
+                self.report(1, "siren", "clear")
+                self.report(0, "smoke", "off")
+                await self.settle()
+                self.assertNotIn(owner, self.engine.reservations.records)
+
+        await manual_test()
+        await self.settle()
+        with patch.object(reservations, "GUARD", 8):
+            self.report(1, "siren", "clear")
+            await self.settle()
+            self.assertIn(owner, self.engine.reservations.records)
+        self.report(1, "siren", "silenced")
+        await self.settle()
+        self.assertNotIn(owner, self.engine.reservations.records)
+
+    async def test_denied_manual_service_leaves_independent_siren_source_usable(self):
+        await self.hass.auth.async_create_user("Demoadmin", group_ids=[GROUP_ID_ADMIN])
+        readonly = await self.hass.auth.async_create_user("Demoleser", group_ids=[GROUP_ID_READ_ONLY])
+        await self.save(self.rule("fire", 1, 0))
+        original = self.hass.services.async_services()["select"]["select_option"].job.target
+
+        async def service(call):
+            if call.context.user_id:
+                # Use HA's entity-service permission check before executing a synthetic command.
+                await entity_service_call(self.hass, {}, "async_select_option", call)
+            await original(call)
+
+        self.hass.services.async_register("select", "select_option", service)
+        with self.assertRaises(Unauthorized):
+            await self.hass.services.async_call("select", "select_option", {
+                "entity_id": self.devices[1]["alarm"], "option": "fire",
+            }, blocking=True, context=Context(user_id=readonly.id))
+        await self.settle()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.engine.reservations.records, {})
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual(self.calls, [(self.devices[0]["alarm"], "fire")])
+
+    async def test_existing_manual_record_loses_only_its_obsolete_outgoing_priority(self):
+        await self.save(self.rule("smoke", 0, 1, 2), self.rule("fire", 1, 0))
+        manual, automatic = (device["device"] for device in self.devices[1:3])
+        await Store(self.hass, 1, DOMAIN, minor_version=2).async_save({
+            "config": self.engine.config,
+            "journal": {manual: [3, 100, "manual", False, False],
+                        automatic: [3, 100, "automatic", False, False]},
+        })
+        await self.hass.config_entries.async_reload(self.entry.entry_id)
+        self.engine = self.entry.runtime_data
+        self.assertEqual(self.engine.reservations.records[manual], [0, 100, "manual", False, False])
+        self.assertEqual(self.engine.reservations.records[automatic], [3, 100, "automatic", False, False])
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual(self.calls, [(self.devices[1]["alarm"], "fire")])
 
     async def test_reset_api_native_button_pending_and_recovery(self):
         await self.save(self.rule("fire", 0, 1), self.rule("fire", 1, 0))

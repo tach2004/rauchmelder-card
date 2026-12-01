@@ -1,12 +1,13 @@
 """Track HA service intent and confirmed alarm-session completion."""
 import json
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.target import TargetSelection, async_extract_referenced_entity_ids
 from homeassistant.util import dt as dt_util
 
 from .alarm_rules import registry_device
-from .const import JOURNAL_LIMIT, TONES
+from .const import JOURNAL_LIMIT
 
 QUIET = {"clear", "silenced"}
 GUARD = 8
@@ -61,7 +62,8 @@ class Reservations:
         self.by_entity = {device[field]: owner for owner, device in self.devices.items() for field in ("smoke", "siren")}
         return self.by_entity
 
-    def mark(self, owner, rank, kind, *, persist=True):
+    def mark(self, owner, kind, *, rank=0, persist=True):
+        """Track an echo, with an outgoing priority only for automatic delivery."""
         if owner not in self.records and len(self.records) >= JOURNAL_LIMIT:
             self.uncertain = True
             self.engine.reservations_changed()
@@ -86,7 +88,7 @@ class Reservations:
     def failed(self, owner, intent):
         current = self.records.get(owner)
         if current and current[1:3] == intent[1:3]:
-            self.mark(owner, current[0], "failed")
+            self.mark(owner, "failed")
 
     @callback
     def observe(self, event):
@@ -134,7 +136,7 @@ class Reservations:
                 changed = True
             if (owner in self.engine.workers or smoke.state != "off" or siren.state not in QUIET or
                     reported <= stamp or now - smoke.last_reported.timestamp() > 90000 or
-                    not (seen or reset or kind in {"query", "stopping", "failed"})):
+                    not (seen or reset or kind in {"manual", "query", "stopping", "failed"})):
                 continue
             deadline = max(stamp, siren.last_changed.timestamp()) + GUARD
             # Consecutive identical quiet reports do not postpone an otherwise confirmed close.
@@ -177,25 +179,48 @@ class Reservations:
         if is_select and (not isinstance(option, str) or option not in {"fire", "pre_alarm", "burglar", "stop"}):
             return
         target = TargetSelection(data)
-        referenced = async_extract_referenced_entity_ids(self.engine.hass, target, primary_entities_only=False)
+        referenced = async_extract_referenced_entity_ids(self.engine.hass, target, primary_entities_only=True)
         entities = referenced.referenced | referenced.indirectly_referenced
+        all_targets = "all" in target.entity_ids
         if is_select:
-            owners = {owner for owner, device in self.devices.items() if device["alarm"] in entities}
+            candidates = {device["alarm"]: owner for owner, device in self.devices.items()}
         else:
             registry = er.async_get(self.engine.hass)
-            owners = {entry.device_id for entity in entities if (entry := registry.async_get(entity)) and
-                      entry.device_id in self.devices and entry.platform == "mqtt" and
-                      (entry.entity_id.endswith("_self_test") or entry.unique_id.removesuffix("_zigbee2mqtt").endswith("_self_test"))}
-        if not target.has_any_target or "all" in entities:
-            owners = set(self.devices)
-        if is_select and option == "stop":
+            entries = registry.entities.values() if all_targets else (registry.async_get(entity) for entity in entities)
+            candidates = {entry.entity_id: entry.device_id for entry in entries if entry and
+                          entry.domain == "switch" and entry.device_id in self.devices and entry.platform == "mqtt" and
+                          (entry.entity_id.endswith("_self_test") or entry.unique_id.removesuffix("_zigbee2mqtt").endswith("_self_test"))}
+        candidates = {entity: owner for entity, owner in candidates.items() if all_targets or entity in entities}
+        if not candidates:
+            return
+        stopping = is_select and option == "stop"
+        if event.context.user_id:
+            self.engine.hass.async_create_task(
+                self.authorized_manual(event.context.user_id, entities, all_targets, candidates, stopping),
+                eager_start=True,
+            )
+        else:
+            self.mark_manual(set(candidates.values()), stopping)
+
+    async def authorized_manual(self, user_id, entities, all_targets, candidates, stopping):
+        user = await self.engine.hass.auth.async_get_user(user_id)
+        if not user or self.engine.closed:
+            return
+        if not user.is_admin:
+            can_control = user.permissions.check_entity
+            if not all_targets and any(not can_control(entity, POLICY_CONTROL) for entity in entities):
+                return
+            candidates = {entity: owner for entity, owner in candidates.items() if can_control(entity, POLICY_CONTROL)}
+        self.mark_manual(set(candidates.values()), stopping)
+
+    def mark_manual(self, owners, stopping):
+        if stopping:
             # A stop request only allows a subsequent quiet report to close that episode.
             for owner in owners & self.records.keys():
-                self.mark(owner, 0, "stopping")
+                self.mark(owner, "stopping")
             return
-        rank = TONES[option] if is_select else 0
         for owner in owners:
-            self.mark(owner, rank, "manual")
+            self.mark(owner, "manual")
 
     async def authorized_query(self, user_id, topic):
         user = await self.engine.hass.auth.async_get_user(user_id)
@@ -207,7 +232,7 @@ class Reservations:
         matches = [owner for owner, mapped in discovered.items() if mapped == topic]
         unresolved = [owner for owner, mapped in discovered.items() if mapped is None]
         for owner in matches or unresolved:
-            self.mark(owner, 0, "query")
+            self.mark(owner, "query")
 
     def snapshot(self):
         return {"unmapped_intent": self.uncertain,

@@ -170,7 +170,7 @@ class Forwarding:
                 if owner not in self.reservations.records and (
                     not smoke or smoke.state != "off" or not siren or siren.state not in QUIET
                 ):
-                    self.reservations.mark(owner, 0, "reset", persist=False)
+                    self.reservations.mark(owner, "reset", persist=False)
             for owner, record in list(self.reservations.records.items()):
                 self.reservations.records[owner] = [*record[:4], True]
             self.history.clear()
@@ -343,6 +343,7 @@ class Forwarding:
         rank = TONES[tone]
         if TONES[siren.state] >= rank:
             return "duplicate_or_priority"
+        # A manual test guards incoming echoes, but adds no outgoing priority.
         if reservation and reservation[0] >= rank:
             return "duplicate_or_priority"
         return None
@@ -360,7 +361,7 @@ class Forwarding:
                         continue
                     target, record = job[3:5]
                     tone = record["tone"]
-                    intent = self.reservations.mark(owner, TONES[tone], "automatic", persist=False)
+                    intent = self.reservations.mark(owner, "automatic", rank=TONES[tone], persist=False)
                     try:
                         await self.persist()
                     except Exception:
