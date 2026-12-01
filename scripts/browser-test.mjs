@@ -112,6 +112,7 @@ try {
         ...(key.length===1 ? {text:key,unmodifiedText:key} : {})});
       await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode});
     },
+    touchEmulation(enabled){return send('Emulation.setTouchEmulationEnabled',{enabled});},
     touch(type,touchPoints){return send('Input.dispatchTouchEvent',{type,touchPoints});},
     mouse(type,params){return send('Input.dispatchMouseEvent',{type,...params});},
     async media(features){await send('Emulation.setEmulatedMedia',{features});await this.idle();},

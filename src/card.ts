@@ -328,25 +328,21 @@ namespace Rauchmelder {
     private batteryRow(source: DeviceSource, clickable: boolean) {
       const row = clickable ? button('', () => this.more(source().entities.battery), 'row datum battery-row')
         : el('span','row battery-row');
-      const svg = icon('battery');
-      svg.firstElementChild?.setAttribute('d','M2 7h18v10H2zM22 10v4');
-      const fill = document.createElementNS(svg.namespaceURI,'rect');
-      fill.setAttribute('x','4');
-      fill.setAttribute('y','9');
-      fill.setAttribute('height','6');
-      fill.setAttribute('fill','currentColor');
-      fill.setAttribute('stroke','none');
-      fill.setAttribute('class','battery-fill');
-      svg.append(fill);
+      const bar = el('span','battery-bar');
+      bar.setAttribute('aria-hidden','true');
+      const fill = el('span','battery-fill');
+      bar.append(fill);
+      const value = el('span','battery-value');
       const reading = el('span','reading');
-      row.append(svg,el('span','row-label',fields.battery),reading);
+      reading.append(bar,value);
+      row.append(icon('battery'),el('span','row-label',fields.battery),reading);
       this.live.push(() => {
         const device = source();
         const {level,grade,text} = batteryDisplay(this.preview ? this.previewBattery : get(this._h,device,'battery'));
-        fill.setAttribute('width',String(level === undefined ? 0 : 14 * level / 100));
+        fill.style.width = (level ?? 0) + '%';
         fill.toggleAttribute('hidden',level === undefined);
         row.dataset.batteryGrade = grade;
-        reading.textContent = text;
+        value.textContent = text;
         row.classList.toggle('low',grade === 'critical' ||
           (this.preview ? this.state(device)==='battery' : lowBattery(this._h,device,this.c)));
         if (row instanceof HTMLButtonElement) row.disabled = Boolean(this.preview) || !device.entities.battery;

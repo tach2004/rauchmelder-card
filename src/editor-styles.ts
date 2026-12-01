@@ -1,4 +1,5 @@
 namespace Rauchmelder {
+  export const mobilePreviewQuery = '(max-width: 700px), (pointer: coarse) and (max-width: 1024px), (pointer: coarse) and (max-height: 600px)';
   export const editorCss = `
     :host { display:block; font-family:var(--primary-font-family,system-ui,sans-serif); color:var(--primary-text-color,#26333c); }
     * { box-sizing:border-box }
@@ -27,7 +28,23 @@ namespace Rauchmelder {
     [role=option] { cursor:pointer }
     [role=option][aria-disabled=true] { cursor:not-allowed; color:var(--secondary-text-color,#526670) }
     .visual-test,.preview-frame { min-width:0 }
-    .preview-frame.expanded { max-height:90dvh; overflow:auto; }
+    .large-preview {
+      position:fixed; inset:0; margin:auto; padding:0; overflow:hidden; width:min(1280px,96%);
+      height:92vh; height:92dvh; max-width:none; max-height:none; border:1px solid #536e79;
+      border-radius:10px; background:#030d14; color:#f1f7fa; color-scheme:dark;
+    }
+    .large-preview[open] { display:grid; grid-template-rows:auto minmax(0,1fr); }
+    .large-preview::backdrop { background:#02090dd9; }
+    .preview-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px;
+      padding:6px 12px; background:#332913; color:#ffe680; overflow-wrap:anywhere; }
+    .preview-toolbar button { flex:none; width:44px; min-height:44px; font-size:1.5em; line-height:1;
+      color:#fff; background:#322d24; }
+    .preview-scroll { min-width:0; min-height:0; overflow:auto; overflow-x:hidden; overscroll-behavior:contain; }
+    @media ${mobilePreviewQuery} {
+      .large-preview { width:100%; height:100%; height:100dvh; border:0; border-radius:0;
+        padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px)
+                env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px); }
+    }
     .preview-warning { position:sticky; top:0; z-index:2; padding:8px; border-radius:5px; color:#ffe680; background:#332913; }
     [role=option][aria-selected=true],[role=option]:hover { background:var(--secondary-background-color,#e3eaf0) }
     .position-preview { position:relative; width:100%; min-width:0; background:#122333; border-radius:8px; overflow:hidden; }

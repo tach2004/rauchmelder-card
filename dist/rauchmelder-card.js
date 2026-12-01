@@ -895,7 +895,10 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 [data-battery-grade=normal] { --battery-color:#63ed8c }
 [data-battery-grade=low] { --battery-color:#f3d45d }
 [data-battery-grade=critical] { --battery-color:#ff505b }
-.battery-row .icon,.battery-row .reading { color:var(--battery-color,#a2a9b0) }
+.battery-row .reading { white-space:nowrap }
+.battery-bar { display:inline-block; width:1.04em; height:.5em; margin-right:.36em; vertical-align:.05em;
+  border-radius:2px; box-shadow:inset 0 0 0 1px #a2a9b0; background:#465158; overflow:hidden }
+.battery-fill { display:block; height:100%; background:var(--battery-color,transparent) }
 .battery-fill[hidden] { display:none }
 .tile-siren { display:flex; align-items:center; gap:.3em; font-size:.8em; margin-bottom:.22em }
 .tile-siren .icon { width:1.14em; height:1.14em }
@@ -1061,6 +1064,7 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 "use strict";
 var Rauchmelder;
 (function (Rauchmelder) {
+    Rauchmelder.mobilePreviewQuery = '(max-width: 700px), (pointer: coarse) and (max-width: 1024px), (pointer: coarse) and (max-height: 600px)';
     Rauchmelder.editorCss = `
     :host { display:block; font-family:var(--primary-font-family,system-ui,sans-serif); color:var(--primary-text-color,#26333c); }
     * { box-sizing:border-box }
@@ -1089,7 +1093,23 @@ var Rauchmelder;
     [role=option] { cursor:pointer }
     [role=option][aria-disabled=true] { cursor:not-allowed; color:var(--secondary-text-color,#526670) }
     .visual-test,.preview-frame { min-width:0 }
-    .preview-frame.expanded { max-height:90dvh; overflow:auto; }
+    .large-preview {
+      position:fixed; inset:0; margin:auto; padding:0; overflow:hidden; width:min(1280px,96%);
+      height:92vh; height:92dvh; max-width:none; max-height:none; border:1px solid #536e79;
+      border-radius:10px; background:#030d14; color:#f1f7fa; color-scheme:dark;
+    }
+    .large-preview[open] { display:grid; grid-template-rows:auto minmax(0,1fr); }
+    .large-preview::backdrop { background:#02090dd9; }
+    .preview-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px;
+      padding:6px 12px; background:#332913; color:#ffe680; overflow-wrap:anywhere; }
+    .preview-toolbar button { flex:none; width:44px; min-height:44px; font-size:1.5em; line-height:1;
+      color:#fff; background:#322d24; }
+    .preview-scroll { min-width:0; min-height:0; overflow:auto; overflow-x:hidden; overscroll-behavior:contain; }
+    @media ${Rauchmelder.mobilePreviewQuery} {
+      .large-preview { width:100%; height:100%; height:100dvh; border:0; border-radius:0;
+        padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px)
+                env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px); }
+    }
     .preview-warning { position:sticky; top:0; z-index:2; padding:8px; border-radius:5px; color:#ffe680; background:#332913; }
     [role=option][aria-selected=true],[role=option]:hover { background:var(--secondary-background-color,#e3eaf0) }
     .position-preview { position:relative; width:100%; min-width:0; background:#122333; border-radius:8px; overflow:hidden; }
@@ -1122,7 +1142,8 @@ var Rauchmelder;
         previewBattery = '';
         pendingRegistryDraw = false;
         previewAir = 'unknown';
-        previewExpanded = false;
+        previewDialog;
+        dialogPreview;
         previewWindow;
         windowPreview;
         mobile = false;
@@ -1151,9 +1172,8 @@ var Rauchmelder;
         connectedCallback() { this.loadRegistry(); this.draw(); }
         disconnectedCallback() {
             this.registry.reset();
-            this.closePreviewWindow();
+            this.closeLargePreview();
             this.previewActive = false;
-            this.previewExpanded = false;
             this.pendingRegistryDraw = false;
             this.resetPreview();
         }
@@ -1659,9 +1679,12 @@ var Rauchmelder;
         }
         makePreview() {
             const preview = document.createElement('rauchmelder-card');
+            this.configurePreview(preview);
+            return preview;
+        }
+        configurePreview(preview) {
             preview.setConfig({ ...this.c, controls: false, panel_controls: false, show_alarm_panel: false, alarm_panel: undefined });
             this.applyPreview(preview);
-            return preview;
         }
         applyPreview(preview) {
             preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id, this.previewStates.get(device.id) ?? 'ok'])), this.previewPanel || undefined, this.previewAir, this.previewBattery === '' ? undefined : Number(this.previewBattery));
@@ -1670,6 +1693,8 @@ var Rauchmelder;
             const preview = area.querySelector('rauchmelder-card');
             if (preview)
                 this.applyPreview(preview);
+            if (this.dialogPreview)
+                this.applyPreview(this.dialogPreview);
             if (this.windowPreview && this.previewWindow && !this.previewWindow.closed)
                 this.applyPreview(this.windowPreview);
         }
@@ -1681,28 +1706,32 @@ var Rauchmelder;
             this.previewAir = 'unknown';
         }
         closePreviewWindow() {
-            this.previewWindow?.close();
+            const target = this.previewWindow;
             this.previewWindow = undefined;
             this.windowPreview = undefined;
-        }
-        renderPreviewWindow() {
-            this.windowPreview = undefined;
-            const target = this.previewWindow;
-            if (!target || target.closed)
-                return;
-            // The separate view is created locally so the live dashboard stays in its own window.
-            let doc;
             try {
-                if (target.location.href !== 'about:blank') {
-                    this.previewWindow = undefined;
-                    return;
-                }
-                doc = target.document;
+                target?.close();
             }
             catch {
-                this.previewWindow = undefined;
-                return;
+                // The browsing context may no longer be accessible to the editor.
             }
+        }
+        closeLargePreview() {
+            this.closePreviewWindow();
+            const dialog = this.previewDialog;
+            this.previewDialog = undefined;
+            this.dialogPreview = undefined;
+            dialog?.close();
+            dialog?.remove();
+        }
+        renderPreviewWindow() {
+            const target = this.previewWindow;
+            if (!target || target.closed || target.location.href !== 'about:blank')
+                return false;
+            // The separate view is created locally so the live dashboard stays in its own window.
+            const doc = target.document;
+            if (!doc?.body || !doc.head)
+                return false;
             doc.title = 'Visueller Statustest';
             doc.documentElement.lang = 'de';
             doc.body.style.cssText = 'margin:0;padding:8px;background:#030d14;color:#f1f7fa;color-scheme:dark';
@@ -1719,21 +1748,67 @@ var Rauchmelder;
             close.addEventListener('click', () => this.closePreviewWindow());
             doc.body.replaceChildren(close, preview);
             this.windowPreview = preview;
+            return !target.closed && preview.isConnected;
         }
-        openPreviewWindow() {
-            if (this.previewWindow && !this.previewWindow.closed) {
-                this.previewWindow.focus();
+        openLargePreview() {
+            if (this.previewDialog?.open)
                 return;
+            if (!window.matchMedia(Rauchmelder.mobilePreviewQuery).matches) {
+                try {
+                    if (this.previewWindow && !this.previewWindow.closed && this.windowPreview?.isConnected &&
+                        this.previewWindow.location.href === 'about:blank') {
+                        this.previewWindow.focus();
+                        return;
+                    }
+                    this.closePreviewWindow();
+                    this.previewWindow = window.open('about:blank', '_blank', 'popup,width=1280,height=900') ?? undefined;
+                    if (this.previewWindow) {
+                        this.previewWindow.opener = null;
+                        if (this.renderPreviewWindow())
+                            return;
+                    }
+                }
+                catch {
+                    // A blocked or inaccessible browsing context falls back to the editor dialog.
+                }
             }
-            this.previewWindow = window.open('about:blank', '_blank', 'popup,width=1280,height=900') ?? undefined;
-            if (this.previewWindow) {
-                this.previewWindow.opener = null;
-                this.renderPreviewWindow();
+            this.closePreviewWindow();
+            const dialog = Rauchmelder.el('dialog', 'large-preview');
+            const toolbar = Rauchmelder.el('div', 'preview-toolbar');
+            const close = Rauchmelder.button('×', () => dialog.close());
+            close.autofocus = true;
+            close.setAttribute('aria-label', 'Große Vorschau schließen');
+            dialog.setAttribute('aria-label', 'Große Vorschau des visuellen Statustests');
+            toolbar.append(Rauchmelder.el('strong', '', 'VISUELLER TEST – KEIN ECHTER ALARM'), close);
+            const content = Rauchmelder.el('div', 'preview-scroll');
+            const preview = this.makePreview();
+            content.append(preview);
+            dialog.append(toolbar, content);
+            this.previewDialog = dialog;
+            this.dialogPreview = preview;
+            const expand = () => this.root.querySelector('[data-action=expand-preview]');
+            const opener = expand();
+            const scrollable = new Set();
+            const viewport = this.ownerDocument.scrollingElement;
+            if (viewport)
+                scrollable.add(viewport);
+            for (let node = opener; node; node = node instanceof ShadowRoot ? node.host : node.parentNode) {
+                if (node instanceof Element && (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth)) {
+                    scrollable.add(node);
+                }
             }
-            else {
-                this.previewExpanded = true;
-                this.draw();
-            }
+            const scroll = [...scrollable].map(node => ({ node, top: node.scrollTop, left: node.scrollLeft }));
+            dialog.addEventListener('close', () => {
+                if (this.previewDialog !== dialog)
+                    return;
+                this.closeLargePreview();
+                expand()?.focus({ preventScroll: true });
+                for (const { node, top, left } of scroll)
+                    node.scrollTo({ top, left, behavior: 'instant' });
+            });
+            opener?.focus({ preventScroll: true });
+            this.root.append(dialog);
+            dialog.showModal();
         }
         visualTest() {
             const area = Rauchmelder.el('div', 'section-body visual-test');
@@ -1798,24 +1873,20 @@ var Rauchmelder;
                 this.updatePreviews(area);
             });
             const tools = Rauchmelder.el('div', 'tools');
-            tools.append(this.action('expand-preview', 'Große Vorschau öffnen', () => this.openPreviewWindow()), this.action('reset-preview', 'Testzustände zurücksetzen', () => {
+            tools.append(this.action('expand-preview', 'Große Vorschau öffnen', () => this.openLargePreview()), this.action('reset-preview', 'Testzustände zurücksetzen', () => {
                 this.resetPreview();
                 this.draw();
             }), this.action('stop-preview', 'Visuellen Test beenden', () => {
                 this.resetPreview();
                 this.previewActive = false;
-                this.previewExpanded = false;
-                this.closePreviewWindow();
+                this.closeLargePreview();
                 this.draw();
                 this.root.querySelector('[data-action=start-preview]')?.focus();
             }));
-            const frame = Rauchmelder.el('div', this.previewExpanded ? 'preview-frame expanded' : 'preview-frame');
+            const frame = Rauchmelder.el('div', 'preview-frame');
             const preview = this.makePreview();
             frame.append(preview);
-            if (this.previewExpanded)
-                tools.append(Rauchmelder.el('small', 'hint', 'Separates Fenster blockiert. Die Vorschau ist im Editor vergrößert.'));
             area.append(banner, group, selectors, panel, air, battery, tools, frame);
-            this.renderPreviewWindow();
             return area;
         }
         draw() {
@@ -1825,8 +1896,6 @@ var Rauchmelder;
             const active = this.root.activeElement;
             const focusControls = 'input,button,select,summary';
             const focusIndex = active ? Array.from(this.root.querySelectorAll(focusControls)).indexOf(active) : -1;
-            const style = Rauchmelder.el('style');
-            style.textContent = Rauchmelder.editorCss;
             const form = Rauchmelder.el('div', 'form');
             const h = this.source;
             const devices = this.section('devices', 'Rauchmelder', this.action('add-device', 'Rauchmelder hinzufügen', () => this.addDevice()), ...this.c.devices.map((device, index) => this.deviceForm(device, index, h)));
@@ -1844,9 +1913,20 @@ var Rauchmelder;
             const panel = this.c.alarm_panel || '';
             const alarm = this.section('alarm', 'Alarm und Sirene', this.check('Manuelle Sirenenbefehle erlauben', 'controls', this.c.controls, v => { this.c.controls = v; this.save(); }), this.picker('Alarmzentrale (optional)', 'alarm_panel', panel, panel, () => Object.keys(this.ha?.states || {}).filter(id => Rauchmelder.entityId(id, 'alarm_control_panel')).map(id => this.entityChoice(id)), v => { this.c.alarm_panel = v || undefined; this.save(); }), this.check('Alarmanlagenbereich anzeigen', 'show_alarm_panel', this.c.show_alarm_panel, v => { this.c.show_alarm_panel = v; this.save(); }), this.check('Bedienung der Alarmzentrale über Home Assistant erlauben', 'panel_controls', this.c.panel_controls, v => { this.c.panel_controls = v; this.save(); }), ...this.c.devices.map(device => this.check(device.name + ' in Sammelbefehle einbeziehen', 'group-enabled', device.group_enabled !== false, v => { device.group_enabled = v; this.save(); })));
             form.append(devices, general, desktop, mobile, this.positions(), thresholds, alarm, visual);
-            this.root.replaceChildren(style, form);
+            const previousForm = this.root.querySelector('.form');
+            if (previousForm)
+                previousForm.replaceWith(form);
+            else {
+                const style = Rauchmelder.el('style');
+                style.textContent = Rauchmelder.editorCss;
+                this.root.prepend(style, form);
+            }
+            if (this.dialogPreview)
+                this.configurePreview(this.dialogPreview);
+            if (this.windowPreview && this.previewWindow && !this.previewWindow.closed)
+                this.configurePreview(this.windowPreview);
             const next = this.root.querySelectorAll(focusControls)[focusIndex];
-            if (active && next && next.tagName === active.tagName &&
+            if (active && !active.isConnected && next && next.tagName === active.tagName &&
                 next.dataset.input === active.dataset.input && next.dataset.picker === active.dataset.picker &&
                 next.dataset.action === active.dataset.action) {
                 this.restoringFocus = true;
@@ -2196,25 +2276,21 @@ var Rauchmelder;
         batteryRow(source, clickable) {
             const row = clickable ? Rauchmelder.button('', () => this.more(source().entities.battery), 'row datum battery-row')
                 : Rauchmelder.el('span', 'row battery-row');
-            const svg = Rauchmelder.icon('battery');
-            svg.firstElementChild?.setAttribute('d', 'M2 7h18v10H2zM22 10v4');
-            const fill = document.createElementNS(svg.namespaceURI, 'rect');
-            fill.setAttribute('x', '4');
-            fill.setAttribute('y', '9');
-            fill.setAttribute('height', '6');
-            fill.setAttribute('fill', 'currentColor');
-            fill.setAttribute('stroke', 'none');
-            fill.setAttribute('class', 'battery-fill');
-            svg.append(fill);
+            const bar = Rauchmelder.el('span', 'battery-bar');
+            bar.setAttribute('aria-hidden', 'true');
+            const fill = Rauchmelder.el('span', 'battery-fill');
+            bar.append(fill);
+            const value = Rauchmelder.el('span', 'battery-value');
             const reading = Rauchmelder.el('span', 'reading');
-            row.append(svg, Rauchmelder.el('span', 'row-label', Rauchmelder.fields.battery), reading);
+            reading.append(bar, value);
+            row.append(Rauchmelder.icon('battery'), Rauchmelder.el('span', 'row-label', Rauchmelder.fields.battery), reading);
             this.live.push(() => {
                 const device = source();
                 const { level, grade, text } = Rauchmelder.batteryDisplay(this.preview ? this.previewBattery : Rauchmelder.get(this._h, device, 'battery'));
-                fill.setAttribute('width', String(level === undefined ? 0 : 14 * level / 100));
+                fill.style.width = (level ?? 0) + '%';
                 fill.toggleAttribute('hidden', level === undefined);
                 row.dataset.batteryGrade = grade;
-                reading.textContent = text;
+                value.textContent = text;
                 row.classList.toggle('low', grade === 'critical' ||
                     (this.preview ? this.state(device) === 'battery' : Rauchmelder.lowBattery(this._h, device, this.c)));
                 if (row instanceof HTMLButtonElement)
