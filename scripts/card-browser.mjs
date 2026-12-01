@@ -388,6 +388,230 @@ async function testBatteryAndSirenReports(page) {
   }
 }
 
+async function testRelayUi(page) {
+  await page.viewport(390,844);
+  await mount(page,3,{alarm_panel:'alarm_control_panel.demo_relay_panel'});
+  const result=await page.evaluate(async()=>{
+    const {card,config,hass}=window.demo.current;
+    const owners=new Set();
+    let saves=0, confirm='';
+    const watchers=new Set();
+    const snapshot={status:'disabled',api:1,version:'0.1.0',revision:'demo_0',config:{enabled:false,rules:[]},
+      active_sources:[],events:[]};
+    hass.states['alarm_control_panel.demo_relay_panel']={state:'disarmed',attributes:{}};
+    const emit=()=>{for(const receive of watchers)receive(structuredClone(snapshot));};
+    hass.user={is_admin:true};
+    hass.connection={connected:true,async subscribeMessage(receive,req){
+      if(req.type!=='rauchmelder_backend/subscribe') throw Error('Unexpected request');
+      watchers.add(receive);
+      receive(structuredClone(snapshot));
+      return ()=>watchers.delete(receive);
+    }};
+    hass.callWS=async request=>{
+      if(request.type==='config/entity_registry/list')return Object.values(hass.entities);
+      if(request.type!=='rauchmelder_backend/save')throw Error('Unexpected request');
+      if(request.revision!==snapshot.revision)throw {code:'conflict'};
+      saves++;
+      snapshot.config=structuredClone(request.config);
+      snapshot.revision='demo_'+saves;
+      snapshot.status=snapshot.config.enabled?'active':'disabled';
+      emit();
+      return structuredClone(snapshot);
+    };
+    card.hass=hass;
+    const editor=document.createElement('rauchmelder-card-editor');
+    editor.setConfig(config);
+    window.demo.host.append(editor);
+    editor.hass=hass;
+    await Promise.resolve();
+    const root=editor.shadowRoot;
+    const section=root.querySelector('[data-section=relay]');
+    const button=text=>[...section.querySelectorAll('button')].find(item=>item.textContent===text);
+    const check=text=>[...section.querySelectorAll('label.check')].find(item=>item.textContent===text).querySelector('input');
+    const original=window.confirm;
+    window.confirm=prompt=>{confirm=prompt;return true;};
+    try {
+      button('Neue Regel hinzufügen').click();
+      const disabledByDefault=!check('Regel aktivieren').checked;
+      button('Alle weiteren Melder auswählen').click();
+      check('Regel aktivieren').click();
+      check('Alarmvernetzung installationsweit aktivieren').click();
+      const smoke=config.devices[0].entities.smoke;
+      hass.states[smoke].state='on';
+      const noWriteBeforeSave=saves===0&&hass.calls.length===0;
+      button('Backend-Regeln speichern').click();
+      await Promise.resolve();
+      const rule=snapshot.config.rules[0];
+      for(const row of rule.targets)owners.add(row.device);
+      const linked=rule.targets.length===2&&!owners.has(rule.source.device);
+      const dashboard=card.shadowRoot.querySelector('.relay').textContent;
+      snapshot.revision='demo_external';
+      emit();
+      const stale=button('Backend-Regeln speichern').disabled;
+      const watcherCount=watchers.size;
+      root.querySelector('[data-section=visual-test]').open=true;
+      root.querySelector('[data-action=start-preview]').click();
+      const sim=root.querySelector('[data-input=preview-relay]');
+      sim.value='partial'; sim.dispatchEvent(new Event('change'));
+      const preview=root.querySelector('.preview-frame rauchmelder-card');
+      const report=preview.shadowRoot.querySelector('.relay').textContent;
+      const isolated=watchers.size===watcherCount&&saves===1&&hass.calls.length===0;
+      card.setConfig({...config,show_relay:false});
+      await Promise.resolve();
+      const hidden=!card.shadowRoot.querySelector('.relay')&&snapshot.config.enabled;
+      return {disabledByDefault,noWriteBeforeSave,linked,dashboard,stale,report,isolated,hidden,confirm};
+    } finally {window.confirm=original;editor.remove();}
+  });
+  assert.ok(result.disabledByDefault&&result.noWriteBeforeSave&&result.linked&&result.stale&&result.isolated&&result.hidden);
+  assert.match(result.confirm,/Quelle meldet bereits Alarm/);
+  assert.match(result.dashboard,/Betriebsbereit.*Backend 0\.1\.0/);
+  assert.match(result.report,/Teilweise fehlgeschlagen/);
+
+  await mount(page,1);
+  const compatibility=await page.evaluate(async()=>{
+    const {card,hass}=window.demo.current;
+    const label=()=>card.shadowRoot.querySelector('.relay').textContent;
+    hass.connection={connected:true,async subscribeMessage(){throw {code:'unknown_command'};}};
+    card.hass=hass;
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const missing=label();
+    hass.connection={connected:true,async subscribeMessage(receive){receive({api:2});return ()=>{};}};
+    card.hass=hass;
+    await new Promise(resolve=>setTimeout(resolve,0));
+    return {missing,incompatible:label(),manual:!!card.shadowRoot.querySelector('.alarm'),calls:hass.calls.length};
+  });
+  assert.match(compatibility.missing,/Backend nicht installiert/);
+  assert.match(compatibility.incompatible,/Inkompatible Backend-Version/);
+  assert.ok(compatibility.manual);
+  assert.equal(compatibility.calls,0);
+}
+
+async function testSirenQueryAndReset(page) {
+  for (const width of [1440,390]) {
+    await page.viewport(width,844);
+    await mount(page,4,{controls:true});
+    const outcome=await page.evaluate(async()=>{
+      const {card,config,hass}=window.demo.current;
+      const root=card.shadowRoot;
+      const [a,b,c,d]=config.devices;
+      const base='demo-instance/Demo Renamed Detector';
+      const manual='demo-other/Demo Manual Detector/get';
+      b.alarm_query_topic=manual;
+      d.registry_id=c.registry_id;
+      d.entities={...c.entities};
+      const actions=[];
+      const snapshot={status:'active',api:1,version:'0.1.0',revision:'demo_0',
+        config:{enabled:true,rules:[]},active_sources:[],events:[]};
+      hass.user={is_admin:true};
+      const hCalls=hass.callService;
+      hass.callService=async(domain,service,data)=>{
+        actions.push([domain,service,data]);
+        if (domain==='mqtt' && data.topic===manual || domain==='select' && data.entity_id===b.entities.alarm) {
+          throw Error('Simulated service failure');
+        }
+        await hCalls.call(hass,domain,service,data);
+      };
+      hass.connection={connected:true,async subscribeMessage(receive){receive(snapshot);return ()=>{};}};
+      hass.callWS=async query=>{
+        if (query.type==='config/entity_registry/list')return Object.values(hass.entities);
+        if (query.type==='mqtt/device/debug_info') return {entities:query.device_id===a.registry_id ? [
+          {entity_id:a.entities.alarm,discovery_data:{payload:{cmd_t:base+'/set'}}},
+          {entity_id:a.entities.siren_state,discovery_data:{payload:{stat_t:base}}}
+        ] : []};
+        if (query.type==='rauchmelder_backend/reset') {
+          actions.push(['reset']);
+          return {cleared:2,pending:1};
+        }
+        throw Error('Unexpected request');
+      };
+      card.setConfig(config);
+      card.hass=hass;
+      const idle=()=>new Promise(resolve=>setTimeout(resolve,0));
+      const button=(container,action)=>container.querySelector('[data-action='+action+']');
+      const group=root.querySelector('.alarm-actions');
+      const prompts=[];
+      const confirm=window.confirm;
+      window.confirm=prompt=>{prompts.push(prompt);return true;};
+      try {
+        await idle();
+        const passive=actions.length;
+        root.querySelector('.single-open').click();
+        const single=root.querySelector('.single-actions');
+        button(single,'query-siren').click();
+        await idle();
+        button(single,'stop').click();
+        await idle();
+        const singleCalls=actions.splice(0);
+        root.querySelector('dialog[open]').close();
+        root.querySelector('.group-open').click();
+        const groupDialog=root.querySelector('dialog[open]');
+        const boxes=groupDialog.querySelectorAll('input[type=checkbox]');
+        for (const [index,box] of [...boxes].entries()) if (index!==1 && box.checked) box.click();
+        if (!boxes[1].checked) boxes[1].click();
+        groupDialog.querySelector('.use-selection').click();
+        button(group,'query-siren').click();
+        await idle();
+        button(group,'stop').click();
+        await idle();
+        const freeCalls=actions.splice(0);
+        root.querySelector('.all-open').click();
+        button(group,'query-siren').click();
+        await idle();
+        const groupCalls=actions.splice(0);
+        const feedback=root.querySelector('.alarm .message').textContent;
+        button(group,'stop').click();
+        await idle();
+        const stopCalls=actions.splice(0);
+        const stopFeedback=root.querySelector('.alarm .message').textContent;
+        button(root,'reset-relay').click();
+        await idle();
+        const resetCalls=actions.splice(0);
+        const editor=document.createElement('rauchmelder-card-editor');
+        editor.setConfig(config);
+        window.demo.host.append(editor);
+        editor.hass=hass;
+        const editorRoot=editor.shadowRoot;
+        editorRoot.querySelector('[data-section=visual-test]').open=true;
+        editorRoot.querySelector('[data-action=start-preview]').click();
+        const relay=editorRoot.querySelector('[data-input=preview-relay]');
+        relay.value='reset_pending';
+        relay.dispatchEvent(new Event('change'));
+        const preview=editorRoot.querySelector('.preview-frame rauchmelder-card').shadowRoot;
+        const disabled=[button(preview,'query-siren'),button(preview,'reset-relay')].every(item=>item.disabled);
+        const matchedPreview=/Rücksetzung ausstehend/.test(preview.querySelector('.relay').textContent);
+        editor.remove();
+        const previewCalls=actions.length;
+        b.alarm_query_topic=base+'/get';
+        card.setConfig(config);
+        card.hass=hass;
+        root.querySelector('.alarm-actions [data-action=query-siren]').click();
+        await idle();
+        const collision=actions.length===0 &&
+          root.querySelector('.alarm .message').textContent.includes('Topic ist mehreren Geräten zugeordnet');
+        return {passive,singleCalls,freeCalls,groupCalls,stopCalls,resetCalls,feedback,stopFeedback,disabled,
+          matchedPreview,previewCalls,prompts,base,manual,collision,
+          overflow:root.querySelector('.card').scrollWidth>root.querySelector('.card').clientWidth+1};
+      } finally {window.confirm=confirm;}
+    });
+    const query=topic=>['mqtt','publish',{topic,payload:'{"alarm":""}',qos:0,retain:false}];
+    assert.equal(outcome.passive,0);
+    assert.deepEqual(outcome.singleCalls[0],query(outcome.base+'/get'));
+    assert.equal(outcome.singleCalls.length,2);
+    assert.deepEqual(outcome.freeCalls[0],query(outcome.manual));
+    assert.equal(outcome.freeCalls.length,2);
+    assert.deepEqual(outcome.groupCalls,[query(outcome.base+'/get'),query(outcome.manual)]);
+    assert.match(outcome.feedback,/übermittelt \(1\)[\s\S]*Fehlgeschlagen \(1\)[\s\S]*Übersprungen \(2\)[\s\S]*unbestätigt/);
+    assert.deepEqual(outcome.stopCalls.at(-1),['reset']);
+    assert.ok(outcome.stopCalls.slice(0,-1).every(([domain,service,data])=>domain==='select'&&service==='select_option'&&data.option==='stop'));
+    assert.match(outcome.stopFeedback,/Fehlgeschlagen \(1\)[\s\S]*Rücksetzung teilweise abgeschlossen/);
+    assert.deepEqual(outcome.resetCalls,[['reset']]);
+    assert.ok(outcome.prompts.some(prompt=>/installationsweit/.test(prompt)));
+    assert.equal(outcome.previewCalls,0);
+    assert.ok(outcome.disabled&&outcome.matchedPreview&&!outcome.overflow);
+    assert.ok(outcome.collision);
+  }
+}
+
 async function testActions(page){
   await mount(page);
   assert.ok(await page.evaluate(()=>[...window.demo.current.card.shadowRoot.querySelectorAll('[data-action]')].filter(el=>['stop','self_test','burglar'].includes(el.dataset.action)).every(el=>el.disabled)),'controls disabled by default');
@@ -752,6 +976,9 @@ async function testPreviewNativeSelection(page) {
       },field);
       assert.deepEqual(state,{selected:value,same:true,focused:true,changes:index+1,saves:0,calls:0});
     }
+    await page.key('Tab','Tab',9);
+    await page.idle();
+    assert.equal(await page.evaluate(()=>window.nativePreview.root.activeElement?.dataset.input),'preview-relay');
     await page.key('Tab','Tab',9);
     await page.idle();
     assert.equal(await page.evaluate(()=>window.nativePreview.root.activeElement?.dataset.action),'expand-preview');
@@ -1365,6 +1592,8 @@ export async function testCard(page) {
   await testSelection(page);
   await testStates(page);
   await testAirPurity(page);
+  await testRelayUi(page);
+  await testSirenQueryAndReset(page);
   await testBatteryAndSirenReports(page);
   await testActions(page);
   await testManualOptions(page);

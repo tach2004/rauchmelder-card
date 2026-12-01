@@ -19,3 +19,5 @@ test-results/
 !src/assets/smoke-detector-ceiling.webp
 !docs/dashboard.png
 dist/.build-*/
+__pycache__/
+*.pyc

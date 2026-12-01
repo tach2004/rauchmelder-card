@@ -14,6 +14,49 @@ test('prealarm and test come from reported siren',()=>{const {c,h,d,entities}=sa
 test('battery, unknown, stale and offline states',()=>{const {c,h,d,entities}=sample();h.states[entities.battery]=state('19');assert.equal(M.status(h,d,c),'battery');h.states[entities.battery]=state('unknown');assert.equal(M.status(h,d,c),'unknown');h.states[entities.battery]=state('95');h.states[entities.last_seen]=state('2000-01-01T00:00:00Z');assert.equal(M.status(h,d,c),'offline');h.states[entities.last_seen]=state('bad');assert.equal(M.status(h,d,c),'unknown');h.states[entities.smoke]=state('unavailable');assert.equal(M.status(h,d,c),'offline');});
 test('reject unknown siren enum and aggregate mixed states',()=>{const {c,h,d,entities}=sample();h.states[entities.siren_state]=state('unrecognized');assert.equal(M.status(h,d,c),'unknown');assert.equal(M.summary(h,c).offline,1);});
 test('manual actions honor configuration; reported smoke blocks starts only',()=>{const {c,h,d,entities}=sample();assert.equal(M.command(h,d,{...c,controls:false},'burglar'),undefined);assert.equal(M.command(h,d,c,'stop').data.option,'stop');assert.equal(M.command(h,d,c,'burglar').data.option,'burglar');assert.equal(M.command(h,d,c,'self_test').service,'turn_on');h.states[entities.siren_state]=state('burglar');assert.equal(M.command(h,d,c,'stop').data.option,'stop');h.states[entities.smoke]=state('on');assert.equal(M.command(h,d,c,'stop').data.option,'stop');assert.equal(M.command(h,d,c,'burglar'),undefined);assert.equal(M.command(h,d,c,'self_test'),undefined);});
+
+test('alarm status queries resolve only through verified device-specific discovery or an explicit mapping', async () => {
+  const {h,d,entities}=sample();
+  for (const entry of Object.values(h.entities)) entry.platform='mqtt';
+  h.user={is_admin:true};
+  const base='demo-instance/floor/My Demo Detector';
+  const other='demo-other/My Demo Detector';
+  const rows=[
+    {entity_id:entities.alarm,discovery_data:{payload:JSON.stringify({'~':base,cmd_t:'~/set/alarm'})}},
+    {entity_id:entities.siren_state,discovery_data:{payload:{state_topic:base}}},
+    {entity_id:'sensor.demo_other_siren_state',discovery_data:{payload:{state_topic:other}}}
+  ];
+  h.callWS=async request=>{
+    assert.equal(request.type,'mqtt/device/debug_info');
+    assert.equal(request.device_id,'demo-detector');
+    return {entities:rows};
+  };
+  assert.equal((await M.resolveAlarmQuery(h,d)).topic,base+'/get');
+  d.alarm_query_topic=other+'/get';
+  assert.match((await M.resolveAlarmQuery(h,d)).reason,/widerspricht/);
+  rows[0].discovery_data={};
+  assert.match((await M.resolveAlarmQuery(h,d)).reason,/widerspricht/);
+  d.alarm_query_topic=base+'/get';
+  assert.equal((await M.resolveAlarmQuery(h,d)).topic,base+'/get');
+  assert.equal(M.normalize({devices:[d]}).devices[0].alarm_query_topic,base+'/get');
+  h.callWS=async()=>{throw Error('No MQTT discovery');};
+  assert.equal((await M.resolveAlarmQuery(h,d)).topic,base+'/get');
+  delete d.alarm_query_topic;
+  assert.match((await M.resolveAlarmQuery(h,d)).reason,/Kein bestätigtes/);
+  h.entities[entities.siren_state].device_id='demo-other';
+  assert.match((await M.resolveAlarmQuery(h,d)).reason,/nicht verifiziert/);
+  h.entities[entities.siren_state].device_id='demo-detector';
+  h.user.is_admin=false;
+  assert.match((await M.resolveAlarmQuery(h,d)).reason,/Administrator/);
+});
+
+test('alarm status queries reject wildcard, broadcast and bridge topics', () => {
+  for(const name of ['demo/+/get','demo/#/get','demo/bridge/get','demo/all/get','demo/broadcast/get',
+    'demo/group/get','/demo/get','demo//get','demo/Demo/set','demo/ Demo/get','demo/Demo/get\n','Demo/get']) {
+    assert.equal(M.alarmQueryTopic(name),false,name);
+  }
+  assert.equal(M.alarmQueryTopic('demo/Fixture with spaces/get'),true);
+});
 test('stale data does not block stop; unsupported start remains blocked',()=>{const {c,h,d,entities}=sample();h.states[entities.siren_state]=state('burglar');h.states[entities.last_seen]=state(new Date(Date.now()-((c.max_age_minutes+1)*60000)).toISOString());assert.equal(M.command(h,d,c,'stop').data.option,'stop');h.states[entities.siren_state]=state('clear');h.states[entities.alarm]=state('unknown',{options:['stop']});assert.equal(M.command(h,d,c,'burglar'),undefined);});
 test('configuration rejects external images and wrong entity domains',()=>{for(const path of ['https://example.org/a.webp','//example.org/a','/local/../a','/local/a?b=x','data:image/png,abc','/local/%2e%2e/a'])assert.equal(M.localImage(path),'');assert.equal(M.localImage('/local/demo.webp'),'/local/demo.webp');const c=M.normalize({devices:[{id:'demo',x:999,y:-8,entities:{smoke:'switch.demo_smoke'}}]});assert.equal(c.devices[0].x,100);assert.equal(c.devices[0].y,0);assert.equal(c.devices[0].entities.smoke,undefined);});
 test('suggestions never select entities from another registry device',()=>{const {h,entities}=sample();h.states['sensor.demo_other_battery']=state('99');h.entities={[entities.smoke]:{device_id:'demo-a'},[entities.battery]:{device_id:'demo-a'},'sensor.demo_other_battery':{device_id:'demo-b'}};assert.equal(M.suggest(h,entities.smoke).battery,entities.battery);});

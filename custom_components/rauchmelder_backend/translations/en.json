@@ -1,0 +1,11 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Install Rauchmelder Backend",
+        "description": "Forwarding is initially disabled. Configure rules explicitly in the card editor after installation."
+      }
+    },
+    "abort": {"already_configured": "The backend is already installed."}
+  }
+}

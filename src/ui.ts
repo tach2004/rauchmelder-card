@@ -32,6 +32,7 @@ namespace Rauchmelder {
     chevron: 'm9 4 7 8-7 8',
     pulse: 'M1 13h5l3-8 4 15 3-11 2 4h5',
     volume: 'M3 9h4l6-5v16l-6-5H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14',
+    refresh: 'M20 6v5h-5 M20 11a8 8 0 1 0-1 6',
     stop: 'M5 5h14v14H5z',
     settings: 'M3 6h7m4 0h7M3 12h12m4 0h2M3 18h3m4 0h11M10 3v6m5 0v6m-9 0v6',
     close: 'M5 5l14 14M19 5 5 19'

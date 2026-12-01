@@ -9,13 +9,21 @@ const git = args => execFileSync('git', args, {
   maxBuffer: 32 * 1024 * 1024
 });
 const allow = /^(?:\.gitignore|\.gitattributes|AGENTS\.md|SPEC\.md|README\.md|LICENSE|SECURITY\.md|package(?:-lock)?\.json|tsconfig\.json|hacs\.json|src\/[a-z-]+\.ts|dist\/rauchmelder-card\.js|scripts\/[a-z-]+\.mjs|tests\/[a-z.-]+\.mjs|docs\/[a-z-]+\.md|examples\/[a-z-]+\.yaml|\.github\/workflows\/[a-z-]+\.yml)$/;
+const backendPaths = /^(?:custom_components\/rauchmelder_backend\/(?:__init__\.py|alarm_rules\.py|button\.py|config_flow\.py|const\.py|coordinator\.py|reservations\.py|storage\.py|websocket_api\.py|manifest\.json|strings\.json|translations\/(?:de|en)\.json)|scripts\/package-backend\.py|tests\/backend-ha\.py)$/;
 const artworkByPath = new Map(artwork.map(item => [item.path, item]));
 const screenshotPath = 'docs/dashboard.png';
-const screenshotDigest = 'be20928464c60075b87b6fd4ac8a8eb245b15d606a5a7f369fbddcf5c485614f';
-const historicalScreenshotDigests = new Set(['03501047f3fd7d5cb94951dc9661d1336b2ecfdb6aef2cffc373cdaf0b76c4fd', '827e867599228b55d40103bb79d8bf9e41796640ed2332fceb387e688942c793', 'f0823a1906970dd5eaa197eac26e785e1683b843a19a8b298fbf0d08457d606a', '9102e0048c1230cdd093328a4e6ab4b2de4fc5940adf0f8193880969d851d42f']);
+const screenshotDigest = 'a02623611bfe7a55a5a26716d9674ff8539aa0e278c6fb36efe149af654d9635';
+const historicalScreenshotDigests = new Set([
+  'be20928464c60075b87b6fd4ac8a8eb245b15d606a5a7f369fbddcf5c485614f',
+  '03501047f3fd7d5cb94951dc9661d1336b2ecfdb6aef2cffc373cdaf0b76c4fd',
+  '827e867599228b55d40103bb79d8bf9e41796640ed2332fceb387e688942c793',
+  'f0823a1906970dd5eaa197eac26e785e1683b843a19a8b298fbf0d08457d606a',
+  '9102e0048c1230cdd093328a4e6ab4b2de4fc5940adf0f8193880969d851d42f',
+  '9099e258b14f60fe990a3b4afc5d19762ca779afa77832961cff42a424d46be9'
+]);
 
 function allowedPath(path) {
-  return allow.test(path) || artworkByPath.has(path) || path === screenshotPath;
+  return allow.test(path) || backendPaths.test(path) || artworkByPath.has(path) || path === screenshotPath;
 }
 
 function inspectScreenshot(bytes, historical) {
@@ -67,7 +75,7 @@ function inspectFile(path, bytes, historical = false) {
   const asset = artworkByPath.get(path);
   if (asset) return verifyArtwork(asset, bytes);
   if (path === screenshotPath) return inspectScreenshot(bytes, historical);
-  if (!allow.test(path) || bytes.includes(0)) throw new PrivacyError('Unexpected path or binary file');
+  if (!(allow.test(path) || backendPaths.test(path)) || bytes.includes(0)) throw new PrivacyError('Unexpected path or binary file');
   let text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   if (path === 'dist/rauchmelder-card.js') {
     // Remove only exact, previously reviewed image bytes from the text scan.
@@ -80,7 +88,7 @@ function inspectFile(path, bytes, historical = false) {
     });
   }
   inspectText(text);
-  if (/^(?:src|dist|examples|tests|scripts)\//.test(path)) {
+  if (/^(?:src|dist|examples|tests|scripts|custom_components)\//.test(path)) {
     for (const match of text.matchAll(/\b(?:sensor|binary_sensor|switch|select|alarm_control_panel)\.([a-z0-9_]+)\b/g)) {
       if (!match[1].startsWith('demo_')) throw new PrivacyError('Non-demo entity identifier');
     }
