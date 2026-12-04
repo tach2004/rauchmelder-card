@@ -165,6 +165,60 @@ var Rauchmelder;
         used.add(result);
         return result;
     }
+    Rauchmelder.defaultLifetimeYears = 10;
+    Rauchmelder.lifetimeLabels = { good: 'In Ordnung', soon: 'Austausch nähert sich', expired: 'Abgelaufen', unknown: 'Installationsdatum unbekannt' };
+    function daysInMonth(year, month) {
+        const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+        return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+    }
+    function readCalendarDate(value) {
+        if (typeof value !== 'string' || value.length !== 10 || !/^\d{4}-\d{2}-\d{2}$/.test(value))
+            return;
+        const [year, month, day] = value.split('-').map(Number);
+        if (year > 0 && day > 0 && day <= daysInMonth(year, month))
+            return { year, month, day };
+    }
+    Rauchmelder.validInstallationDate = (value) => Boolean(readCalendarDate(value));
+    Rauchmelder.validLifetimeYears = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+    const padCalendar = (value, width = 2) => String(value).padStart(width, '0');
+    function localCalendar(now) {
+        const date = new Date(now);
+        return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() };
+    }
+    function todayInstallationDate(now = Date.now()) {
+        const { year, month, day } = localCalendar(now);
+        return [padCalendar(year, 4), padCalendar(month), padCalendar(day)].join('-');
+    }
+    Rauchmelder.todayInstallationDate = todayInstallationDate;
+    function addCalendarYears(date, years) {
+        const year = date.year + years;
+        return { year, month: date.month, day: Math.min(date.day, daysInMonth(year, date.month)) };
+    }
+    function compareCalendar(a, b) {
+        return a.year - b.year || a.month - b.month || a.day - b.day;
+    }
+    function lifetimeDisplay(device, now = Date.now()) {
+        const installation = readCalendarDate(device.installation_date);
+        const years = Rauchmelder.validLifetimeYears(device.lifetime_years) ? device.lifetime_years : Rauchmelder.defaultLifetimeYears;
+        if (!installation || !Number.isSafeInteger(installation.year + years))
+            return { grade: 'unknown', text: 'Nicht hinterlegt' };
+        const expiry = addCalendarYears(installation, years);
+        const today = localCalendar(now);
+        const grade = compareCalendar(today, expiry) >= 0 ? 'expired' :
+            compareCalendar(today, addCalendarYears(expiry, -2)) >= 0 ? 'soon' : 'good';
+        return { grade, text: [padCalendar(expiry.day), padCalendar(expiry.month), padCalendar(expiry.year, 4)].join('.') };
+    }
+    Rauchmelder.lifetimeDisplay = lifetimeDisplay;
+    function previewLifetime(grade, now = Date.now()) {
+        const today = localCalendar(now);
+        const installation = addCalendarYears(today, grade === 'good' ? -5 : grade === 'soon' ? -9 : -10);
+        return lifetimeDisplay({
+            installation_date: grade === 'unknown' ? undefined :
+                [padCalendar(installation.year, 4), padCalendar(installation.month), padCalendar(installation.day)].join('-'),
+            lifetime_years: Rauchmelder.defaultLifetimeYears
+        }, now);
+    }
+    Rauchmelder.previewLifetime = previewLifetime;
     function normalize(raw) {
         const items = (Array.isArray(raw.devices) ? raw.devices : []).filter(item => item && typeof item === 'object');
         const used = new Set(), reserved = new Set(items.map(item => item.id));
@@ -179,6 +233,8 @@ var Rauchmelder;
                 id: stableId(item.id, 'device-', used, reserved, index + 1),
                 name: typeof item.name === 'string' && item.name.trim() ? item.name : 'Rauchmelder',
                 ...position(item), entities, group_enabled: item.group_enabled !== false,
+                lifetime_years: Rauchmelder.validLifetimeYears(item.lifetime_years) ? item.lifetime_years : Rauchmelder.defaultLifetimeYears,
+                ...(Rauchmelder.validInstallationDate(item.installation_date) ? { installation_date: item.installation_date } : {}),
                 ...(typeof item.registry_id === 'string' && item.registry_id ? { registry_id: item.registry_id } : {}),
                 ...(alarmQueryTopic(item.alarm_query_topic) ? { alarm_query_topic: item.alarm_query_topic } : {}),
                 ...(entityId(item.availability, 'binary_sensor') ? { availability: item.availability } : {})
@@ -798,6 +854,7 @@ var Rauchmelder;
         battery: 'M2 7h17v10H2z M22 10v4 M5 10v4m3-4v4m3-4v4m3-4v4',
         signal: 'M2 9a16 16 0 0 1 20 0 M5.3 13a11 11 0 0 1 13.4 0 M8.7 16.5a5.7 5.7 0 0 1 6.6 0 M12 20h.01',
         clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',
+        calendar: 'M3 5h18v16H3z M7 3v4m10-4v4M3 10h18',
         temperature: 'M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0z M12 7v10 M16 5h2m-2 4h2',
         humidity: 'M12 2c-2.5 4.2-7.5 9.4-7.5 13.3a7.5 7.5 0 0 0 15 0C19.5 11.4 14.5 6.2 12 2z M8 15a4 4 0 0 0 4 4',
         aqi: 'M2 7h12a3 3 0 1 0-3-3 M4 12h15a3 3 0 0 0 0-6 M2 17h11a3 3 0 1 1-3 3',
@@ -933,7 +990,7 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .room-label.empty-room { pointer-events:none }
 .marker-label { position:absolute; top:92%; left:50%; transform:translateX(-50%); width:max-content; max-width:min(17cqw,12em) }
 .room-label[aria-pressed=true],.marker[aria-pressed=true] .marker-label { box-shadow:0 0 .35em var(--status),inset 0 0 .2em var(--status) }
-.detail { position:relative; align-self:stretch; display:flex; flex-direction:column; gap:.62em; min-width:0; padding:clamp(.8em,1.18cqw,1.08em) }
+.detail { position:relative; align-self:stretch; display:flex; flex-direction:column; gap:.52em; min-width:0; padding:clamp(.72em,1cqw,.93em) }
 .detail-top { flex:1; display:grid; align-items:start; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:.54em }
 .detail-data { display:flex; flex-direction:column; min-width:0; height:100% }
 .device-heading,.tile-head { display:flex; align-items:center; gap:.55em }
@@ -958,7 +1015,7 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .row .icon { width:1.14em; height:1.14em }
 .row-label { flex:1 }
 .row .reading { margin-left:auto; text-align:right; font-variant-numeric:tabular-nums }
-.detail .row { flex:1; font-size:.91em; padding:.4em 0 }
+.detail .row { flex:1; font-size:.91em; padding:.25em 0 }
 .detail .reading { font-weight:650 }
 .exact-time { display:block; color:var(--muted); font-weight:400; margin-top:.16em }
 .exact-time:empty { display:none }
@@ -977,6 +1034,14 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
   border-radius:2px; box-shadow:inset 0 0 0 1px #a2a9b0; background:#465158; overflow:hidden }
 .battery-fill { display:block; height:100%; background:var(--battery-color,transparent) }
 .battery-fill[hidden] { display:none }
+.lifetime-row .reading { white-space:nowrap }
+.lifetime-row .row-label { overflow-wrap:anywhere }
+.lifetime-row .icon { flex:none }
+.lifetime-bar { display:inline-block; width:1.04em; height:.5em; margin-right:.36em; vertical-align:.05em;
+  border-radius:2px; background:#a2a9b0 }
+[data-lifetime-grade=good] .lifetime-bar { background:#63ed8c }
+[data-lifetime-grade=soon] .lifetime-bar { background:#f3d45d }
+[data-lifetime-grade=expired] .lifetime-bar { background:#ff505b }
 .tile-siren { display:flex; align-items:center; gap:.3em; font-size:.8em; margin-bottom:.22em }
 .tile-siren .icon { width:1.14em; height:1.14em }
 .siren-reading,.tile-siren .icon { color:var(--status) }
@@ -1620,6 +1685,7 @@ var Rauchmelder;
         previewGroup = '';
         previewPanel = '';
         previewBattery = '';
+        previewLifetime = 'unknown';
         pendingRegistryDraw = false;
         previewAir = 'unknown';
         previewRelay = 'disabled';
@@ -1710,14 +1776,19 @@ var Rauchmelder;
             wrap.append(Rauchmelder.el('span', '', label));
             const input = Rauchmelder.el('input');
             input.dataset.input = key;
-            input.value = value;
-            if (range) {
+            if (range === 'date') {
+                input.type = 'date';
+                input.min = '0001-01-01';
+                input.max = '9999-12-31';
+            }
+            else if (range) {
                 input.type = 'number';
                 input.min = String(range[0]);
                 input.max = String(range[1]);
                 input.step = String(range[2] ?? 1);
                 input.required = true;
             }
+            input.value = value;
             input.addEventListener('change', () => {
                 if (!input.reportValidity())
                     return;
@@ -1860,17 +1931,26 @@ var Rauchmelder;
         mergeDetected(device, result) {
             device.entities = { ...result, ...device.entities };
         }
+        dateFirstAssignment(device) {
+            if (!device.installation_date && !device.registry_id && !device.availability && !Object.keys(device.entities).length) {
+                device.installation_date = Rauchmelder.todayInstallationDate();
+            }
+        }
         selectDevice(device, key) {
             const h = this.source;
             const chosen = Rauchmelder.deviceChoices(h).find(choice => choice.key === key);
             if (!chosen || Rauchmelder.alreadyAssigned(h, this.c.devices, device, chosen))
                 return;
             const prior = this.scope(device);
+            this.dateFirstAssignment(device);
             const same = (chosen.deviceId && prior.deviceId === chosen.deviceId) ||
                 (chosen.smoke && chosen.smoke === prior.smoke);
             if (!same && (Object.keys(device.entities).length || device.availability || device.alarm_query_topic)) {
                 if (!window.confirm('Gerät wechseln und die bisherigen Entitätszuordnungen dieses Melders ersetzen?'))
                     return;
+                if ((prior.deviceId || prior.smoke) && window.confirm('Wurde der physische Melder ausgetauscht? Installationsdatum auf heute setzen?')) {
+                    device.installation_date = Rauchmelder.todayInstallationDate();
+                }
                 device.entities = {};
                 delete device.availability;
                 delete device.alarm_query_topic;
@@ -1883,7 +1963,8 @@ var Rauchmelder;
         }
         addDevice() {
             const id = this.newId();
-            this.c.devices.push({ id, name: 'Rauchmelder', x: 50, y: 50, entities: {}, group_enabled: true });
+            this.c.devices.push({ id, name: 'Rauchmelder', x: 50, y: 50, entities: {}, group_enabled: true,
+                installation_date: Rauchmelder.todayInstallationDate(), lifetime_years: Rauchmelder.defaultLifetimeYears });
             this.open.set('devices', true);
             this.open.set('mapping-' + id, true);
             this.save();
@@ -1906,6 +1987,28 @@ var Rauchmelder;
                 this.save();
             });
             node.append(Rauchmelder.el('legend', '', device.name), devicePicker, name);
+            const maintenance = Rauchmelder.el('div', 'grid');
+            maintenance.append(this.field('Installationsdatum', 'installation-date', device.installation_date ?? '', value => {
+                if (value && !Rauchmelder.validInstallationDate(value))
+                    return;
+                if (value)
+                    device.installation_date = value;
+                else
+                    delete device.installation_date;
+                this.save();
+            }, 'date'), this.field('Nutzungsdauer in Jahren', 'lifetime-years', String(device.lifetime_years ?? Rauchmelder.defaultLifetimeYears), value => {
+                const years = Number(value);
+                if (!Rauchmelder.validLifetimeYears(years))
+                    return;
+                device.lifetime_years = years;
+                this.save();
+            }, [1, Number.MAX_SAFE_INTEGER]), Rauchmelder.el('output', 'hint', 'Ablaufdatum · ' + Rauchmelder.lifetimeDisplay(device).text));
+            node.append(maintenance, this.action('reset-installation-date', 'Nach Gerätetausch Installationsdatum auf heute setzen', () => {
+                if (!window.confirm('Installationsdatum dieses Rauchmelders auf heute setzen?'))
+                    return;
+                device.installation_date = Rauchmelder.todayInstallationDate();
+                this.save();
+            }));
             const topicNotice = Rauchmelder.el('p', 'hint', 'Das Topic wird aus der MQTT-Zuordnung ermittelt oder hier ausdrücklich hinterlegt.');
             const topic = this.field('MQTT-Topic für Alarmstatus-Abfrage', 'alarm_query_topic', device.alarm_query_topic ?? '', value => {
                 if (!value) {
@@ -1978,6 +2081,8 @@ var Rauchmelder;
                 }, value => {
                     if (field === 'smoke' && value && Rauchmelder.alreadyAssigned(this.source, this.c.devices, device, { smoke: value }))
                         return;
+                    if (field === 'smoke' && value)
+                        this.dateFirstAssignment(device);
                     if (value)
                         device.entities[field] = value;
                     else
@@ -2193,7 +2298,7 @@ var Rauchmelder;
             this.applyPreview(preview);
         }
         applyPreview(preview) {
-            preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id, this.previewStates.get(device.id) ?? 'ok'])), this.previewPanel || undefined, this.previewAir, this.previewBattery === '' ? undefined : Number(this.previewBattery), this.previewRelay);
+            preview.setVisualPreview(new Map(this.c.devices.map(device => [device.id, this.previewStates.get(device.id) ?? 'ok'])), this.previewPanel || undefined, this.previewAir, this.previewBattery === '' ? undefined : Number(this.previewBattery), this.previewRelay, this.previewLifetime);
         }
         updatePreviews(area) {
             const preview = area.querySelector('rauchmelder-card');
@@ -2209,6 +2314,7 @@ var Rauchmelder;
             this.previewGroup = '';
             this.previewPanel = '';
             this.previewBattery = '';
+            this.previewLifetime = 'unknown';
             this.previewAir = 'unknown';
             this.previewRelay = 'disabled';
         }
@@ -2379,6 +2485,12 @@ var Rauchmelder;
                 this.previewBattery = value;
                 this.updatePreviews(area);
             });
+            const lifetime = this.select('Nutzungsdauer simulieren', 'preview-lifetime', this.previewLifetime, Object.entries(Rauchmelder.lifetimeLabels).map(([key, name]) => ({ key, name })), value => {
+                if (!Object.hasOwn(Rauchmelder.lifetimeLabels, value))
+                    return;
+                this.previewLifetime = value;
+                this.updatePreviews(area);
+            });
             const relay = this.select('Alarmvernetzung simulieren', 'preview-relay', this.previewRelay, Rauchmelder.relayExamples.map(key => ({ key, name: Rauchmelder.relayExampleLabel(key) })), value => {
                 this.previewRelay = value;
                 this.updatePreviews(area);
@@ -2397,7 +2509,7 @@ var Rauchmelder;
             const frame = Rauchmelder.el('div', 'preview-frame');
             const preview = this.makePreview();
             frame.append(preview);
-            area.append(banner, group, selectors, panel, air, battery, relay, tools, frame);
+            area.append(banner, group, selectors, panel, air, battery, lifetime, relay, tools, frame);
             return area;
         }
         draw() {
@@ -2477,6 +2589,7 @@ var Rauchmelder;
         previewAir;
         previewBattery;
         previewRelay;
+        previewLifetimeGrade = 'unknown';
         relay = new Rauchmelder.RelayConnection(() => this.renderRelay());
         relayView;
         relayMessage = '';
@@ -2515,10 +2628,11 @@ var Rauchmelder;
                 this.connectRelay();
             }
         }
-        setVisualPreview(states, panel, air = 'unknown', battery, relay) {
+        setVisualPreview(states, panel, air = 'unknown', battery, relay, lifetime = 'unknown') {
             const wasPreview = Boolean(this.preview), hadPanel = Boolean(this.previewPanel);
             this.preview = new Map(states);
             this.previewRelay = relay;
+            this.previewLifetimeGrade = lifetime;
             this.previewPanel = panel && Object.hasOwn(Rauchmelder.panelNames, panel) ? panel : undefined;
             const index = air === 'unknown' ? undefined : demoAirIndex[air];
             this.previewAir = index === undefined ? undefined : {
@@ -2859,6 +2973,23 @@ var Rauchmelder;
             });
             return row;
         }
+        lifetimeRow(source) {
+            const row = Rauchmelder.el('div', 'row datum lifetime-row');
+            const bar = Rauchmelder.el('span', 'lifetime-bar');
+            bar.setAttribute('aria-hidden', 'true');
+            const value = Rauchmelder.el('span', 'lifetime-value');
+            const reading = Rauchmelder.el('span', 'reading');
+            reading.append(bar, value);
+            row.append(Rauchmelder.icon('calendar'), Rauchmelder.el('span', 'row-label', 'Ablaufdatum'), reading);
+            this.live.push(() => {
+                const { grade, text } = this.preview ? Rauchmelder.previewLifetime(this.previewLifetimeGrade) : Rauchmelder.lifetimeDisplay(source());
+                row.dataset.lifetimeGrade = grade;
+                value.textContent = text;
+                value.title = Rauchmelder.lifetimeLabels[grade];
+                value.setAttribute('aria-label', text + ' · ' + Rauchmelder.lifetimeLabels[grade]);
+            });
+            return row;
+        }
         row(source, f, clickable) {
             const row = clickable ? Rauchmelder.button('', () => this.more(source().entities[f]), 'row datum') : Rauchmelder.el('span', 'row');
             if (row instanceof HTMLButtonElement)
@@ -2973,7 +3104,7 @@ var Rauchmelder;
             const report = Rauchmelder.el('div', 'detail-state');
             report.append(this.badge(source), this.connection(source));
             this.live.push(() => Rauchmelder.colored(box, this.state(source())));
-            data.append(report, this.sirenRow(source, true), this.text('small', 'request-note', () => this.requestText(source())), this.batteryRow(source, true), this.row(source, 'linkquality', true), this.row(source, 'last_seen', true));
+            data.append(report, this.sirenRow(source, true), this.text('small', 'request-note', () => this.requestText(source())), this.batteryRow(source, true), this.row(source, 'linkquality', true), this.row(source, 'last_seen', true), this.lifetimeRow(source));
             const product = Rauchmelder.el('div', 'product');
             product.append(Rauchmelder.photo(Rauchmelder.assets.detector, 'device-photo', 'Rauchwarnmelder von unten'));
             top.append(data, product);

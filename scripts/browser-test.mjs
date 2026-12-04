@@ -156,6 +156,7 @@ try {
         for (const [index,roomIndex] of [0,1,4,7].entries()) {
           const room=rooms[roomIndex], device=devices[index];
           Object.assign(device,{name:room.name,x:room.x,y:room.y-13,mobile_x:room.mobile_x,mobile_y:room.mobile_y-13});
+          if (index!==3) Object.assign(device,{installation_date:['2020-03-14','2017-05-08','2014-11-12'][index],lifetime_years:10});
           room.device_id=device.id;
         }
         const {card,hass}=window.demo.mountCard(4,{devices,rooms});

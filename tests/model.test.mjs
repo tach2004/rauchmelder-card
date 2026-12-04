@@ -5,6 +5,38 @@ import {readFileSync} from 'node:fs';
 const context=vm.createContext({HTMLElement:class {},window:{},customElements:{get(){return false;},define(){}},Date,console});
 vm.runInContext(readFileSync(new URL('../dist/rauchmelder-card.js',import.meta.url),'utf8'),context);
 const M=context.Rauchmelder;
+test('maintenance dates use local calendar days, leap years and exact two-year boundaries', () => {
+  const local=(y,m,d,h=12)=>new Date(y,m-1,d,h).getTime();
+  const record={installation_date:'2026-12-04'};
+  for (const [at,grade] of [[local(2034,12,3,23),'good'],[local(2034,12,4,0),'soon'],
+    [local(2036,12,3,23),'soon'],[local(2036,12,4,0),'expired']]) {
+    assert.equal(M.lifetimeDisplay(record,at).grade,grade);
+    assert.equal(M.lifetimeDisplay(record,at).text,'04.12.2036');
+  }
+  assert.equal(M.todayInstallationDate(local(2026,12,4,0)),'2026-12-04');
+  assert.equal(M.lifetimeDisplay({installation_date:'2024-02-29',lifetime_years:4}).text,'29.02.2028');
+  assert.equal(M.lifetimeDisplay({installation_date:'2024-02-29',lifetime_years:9}).text,'28.02.2033');
+  assert.equal(M.lifetimeDisplay({installation_date:'2096-02-29',lifetime_years:4}).text,'28.02.2100');
+  assert.equal(M.lifetimeDisplay({installation_date:'2024-02-29',lifetime_years:4},local(2026,2,28)).grade,'soon');
+  for (const grade of ['good','soon','expired','unknown']) assert.equal(M.previewLifetime(grade,local(2028,2,29)).grade,grade);
+});
+
+test('maintenance config validates values and leaves legacy installation dates unset', () => {
+  for (const invalid of [undefined,'2025-02-29','2026-04-31','2026-00-01','2026-12-00','0000-01-01','2026-1-02','2026-03-20\n']) {
+    const config=M.normalize({devices:[{installation_date:invalid}]});
+    assert.equal(config.devices[0].installation_date,undefined);
+    assert.equal(config.devices[0].lifetime_years,10);
+    assert.equal(M.lifetimeDisplay(config.devices[0]).text,'Nicht hinterlegt');
+  }
+  for (const invalid of [0,-5,2.1,'12',Infinity,NaN]) {
+    assert.equal(M.normalize({devices:[{lifetime_years:invalid}]}).devices[0].lifetime_years,10);
+  }
+  const edited=M.normalize({devices:[{name:'Demomelder',installation_date:'2026-01-15',lifetime_years:12}]});
+  const device=M.normalize({...edited,devices:[{...edited.devices[0],name:'Demoraum',x:15}]}).devices[0];
+  assert.equal(device.installation_date,'2026-01-15');
+  assert.equal(device.lifetime_years,12);
+  assert.equal(M.lifetimeDisplay(device).text,'15.01.2038');
+});
 const state=(state,attributes={},last_updated=new Date().toISOString())=>({state,attributes,last_updated});
 function sample(){const entities={smoke:'binary_sensor.demo_smoke',siren_state:'sensor.demo_siren_state',battery:'sensor.demo_battery',last_seen:'sensor.demo_last_seen',alarm:'select.demo_alarm',self_test:'switch.demo_self_test',pre_alarm:'switch.demo_pre_alarm',heartbeat:'switch.demo_heartbeat'};const c=M.normalize({devices:[{id:'demo',name:'Beispiel',x:50,y:50,entities}],controls:true});const h={entities:Object.fromEntries(Object.values(entities).map(id=>[id,{device_id:'demo-detector'}])),states:{[entities.smoke]:state('off'),[entities.siren_state]:state('clear'),[entities.battery]:state('100'),[entities.last_seen]:state(new Date().toISOString()),[entities.alarm]:state('unknown',{options:['stop','pre_alarm','fire','burglar']}),[entities.self_test]:state('off'),[entities.pre_alarm]:state('on'),[entities.heartbeat]:state('on')}};return {c,h,d:c.devices[0],entities};}
 test('empty card and missing sensors never claim normal status',()=>{assert.equal(M.summary(undefined,M.normalize({})).worst,'unknown');const {c,d}=sample();assert.equal(M.status(undefined,d,c),'unknown');});

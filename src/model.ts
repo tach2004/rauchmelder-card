@@ -86,6 +86,7 @@ namespace Rauchmelder {
   export type Device = Position & {
     id:string; name:string; entities: Partial<Record<Field,string>>; availability?:string;
     registry_id?:string; group_enabled?:boolean; alarm_query_topic?:string;
+    installation_date?:string; lifetime_years?:number;
   };
   export type Config = {
     type:string; title:string; house_image:string; devices:Device[]; rooms:Room[];
@@ -171,6 +172,59 @@ namespace Rauchmelder {
     used.add(result);
     return result;
   }
+  export const defaultLifetimeYears = 10;
+  type CalendarDate = {year:number; month:number; day:number};
+  export const lifetimeLabels = {good:'In Ordnung', soon:'Austausch nähert sich', expired:'Abgelaufen', unknown:'Installationsdatum unbekannt'} as const;
+  export type LifetimeGrade = keyof typeof lifetimeLabels;
+
+  function daysInMonth(year: number, month: number) {
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    return [31,leap ? 29 : 28,31,30,31,30,31,31,30,31,30,31][month-1];
+  }
+  function readCalendarDate(value: unknown): CalendarDate | undefined {
+    if (typeof value !== 'string' || value.length !== 10 || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
+    const [year,month,day] = value.split('-').map(Number);
+    if (year > 0 && day > 0 && day <= daysInMonth(year,month)) return {year,month,day};
+  }
+  export const validInstallationDate = (value: unknown): value is string => Boolean(readCalendarDate(value));
+  export const validLifetimeYears = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+  const padCalendar = (value: number, width = 2) => String(value).padStart(width,'0');
+  function localCalendar(now: number): CalendarDate {
+    const date = new Date(now);
+    return {year:date.getFullYear(),month:date.getMonth()+1,day:date.getDate()};
+  }
+  export function todayInstallationDate(now = Date.now()) {
+    const {year,month,day} = localCalendar(now);
+    return [padCalendar(year,4),padCalendar(month),padCalendar(day)].join('-');
+  }
+  function addCalendarYears(date: CalendarDate, years: number): CalendarDate {
+    const year = date.year + years;
+    return {year,month:date.month,day:Math.min(date.day,daysInMonth(year,date.month))};
+  }
+  function compareCalendar(a: CalendarDate, b: CalendarDate) {
+    return a.year-b.year || a.month-b.month || a.day-b.day;
+  }
+  export function lifetimeDisplay(device: Pick<Device,'installation_date'|'lifetime_years'>, now = Date.now()): {grade:LifetimeGrade; text:string} {
+    const installation = readCalendarDate(device.installation_date);
+    const years = validLifetimeYears(device.lifetime_years) ? device.lifetime_years : defaultLifetimeYears;
+    if (!installation || !Number.isSafeInteger(installation.year + years)) return {grade:'unknown',text:'Nicht hinterlegt'};
+    const expiry = addCalendarYears(installation,years);
+    const today = localCalendar(now);
+    const grade = compareCalendar(today,expiry) >= 0 ? 'expired' :
+      compareCalendar(today,addCalendarYears(expiry,-2)) >= 0 ? 'soon' : 'good';
+    return {grade,text:[padCalendar(expiry.day),padCalendar(expiry.month),padCalendar(expiry.year,4)].join('.')};
+  }
+  export function previewLifetime(grade: LifetimeGrade, now = Date.now()) {
+    const today = localCalendar(now);
+    const installation = addCalendarYears(today,grade==='good' ? -5 : grade==='soon' ? -9 : -10);
+    return lifetimeDisplay({
+      installation_date:grade==='unknown' ? undefined :
+        [padCalendar(installation.year,4),padCalendar(installation.month),padCalendar(installation.day)].join('-'),
+      lifetime_years:defaultLifetimeYears
+    },now);
+  }
+
   export function normalize(raw:Partial<Config>):Config {
     const items = (Array.isArray(raw.devices) ? raw.devices : []).filter(item=>item && typeof item==='object');
     const used = new Set<string>(), reserved = new Set(items.map(item=>item.id));
@@ -184,6 +238,8 @@ namespace Rauchmelder {
         id:stableId(item.id,'device-',used,reserved,index+1),
         name:typeof item.name==='string' && item.name.trim() ? item.name : 'Rauchmelder',
         ...position(item), entities, group_enabled:item.group_enabled!==false,
+        lifetime_years:validLifetimeYears(item.lifetime_years) ? item.lifetime_years : defaultLifetimeYears,
+        ...(validInstallationDate(item.installation_date) ? {installation_date:item.installation_date} : {}),
         ...(typeof item.registry_id==='string' && item.registry_id ? {registry_id:item.registry_id} : {}),
         ...(alarmQueryTopic(item.alarm_query_topic) ? {alarm_query_topic:item.alarm_query_topic} : {}),
         ...(entityId(item.availability,'binary_sensor') ? {availability:item.availability} : {})

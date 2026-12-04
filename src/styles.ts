@@ -74,7 +74,7 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .room-label.empty-room { pointer-events:none }
 .marker-label { position:absolute; top:92%; left:50%; transform:translateX(-50%); width:max-content; max-width:min(17cqw,12em) }
 .room-label[aria-pressed=true],.marker[aria-pressed=true] .marker-label { box-shadow:0 0 .35em var(--status),inset 0 0 .2em var(--status) }
-.detail { position:relative; align-self:stretch; display:flex; flex-direction:column; gap:.62em; min-width:0; padding:clamp(.8em,1.18cqw,1.08em) }
+.detail { position:relative; align-self:stretch; display:flex; flex-direction:column; gap:.52em; min-width:0; padding:clamp(.72em,1cqw,.93em) }
 .detail-top { flex:1; display:grid; align-items:start; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:.54em }
 .detail-data { display:flex; flex-direction:column; min-width:0; height:100% }
 .device-heading,.tile-head { display:flex; align-items:center; gap:.55em }
@@ -99,7 +99,7 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .row .icon { width:1.14em; height:1.14em }
 .row-label { flex:1 }
 .row .reading { margin-left:auto; text-align:right; font-variant-numeric:tabular-nums }
-.detail .row { flex:1; font-size:.91em; padding:.4em 0 }
+.detail .row { flex:1; font-size:.91em; padding:.25em 0 }
 .detail .reading { font-weight:650 }
 .exact-time { display:block; color:var(--muted); font-weight:400; margin-top:.16em }
 .exact-time:empty { display:none }
@@ -118,6 +118,14 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
   border-radius:2px; box-shadow:inset 0 0 0 1px #a2a9b0; background:#465158; overflow:hidden }
 .battery-fill { display:block; height:100%; background:var(--battery-color,transparent) }
 .battery-fill[hidden] { display:none }
+.lifetime-row .reading { white-space:nowrap }
+.lifetime-row .row-label { overflow-wrap:anywhere }
+.lifetime-row .icon { flex:none }
+.lifetime-bar { display:inline-block; width:1.04em; height:.5em; margin-right:.36em; vertical-align:.05em;
+  border-radius:2px; background:#a2a9b0 }
+[data-lifetime-grade=good] .lifetime-bar { background:#63ed8c }
+[data-lifetime-grade=soon] .lifetime-bar { background:#f3d45d }
+[data-lifetime-grade=expired] .lifetime-bar { background:#ff505b }
 .tile-siren { display:flex; align-items:center; gap:.3em; font-size:.8em; margin-bottom:.22em }
 .tile-siren .icon { width:1.14em; height:1.14em }
 .siren-reading,.tile-siren .icon { color:var(--status) }

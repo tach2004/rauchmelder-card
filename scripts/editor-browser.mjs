@@ -111,7 +111,11 @@ export async function testEditor(page) {
   await page.evaluate(mountEditor);
   const setup = await page.evaluate(() => {
     const t = window.editorTest;
-    t.action('add-device');
+    const clock=Date.now;
+    try {
+      Date.now=()=>new Date(2026,11,4,0,1).getTime();
+      t.action('add-device');
+    } finally { Date.now=clock; }
     const added = t.config.devices.at(-1);
     t.fullId = added.id;
     const existing = t.config.devices[0];
@@ -123,7 +127,9 @@ export async function testEditor(page) {
       canFindById, id: existing.id, name: existing.name, position: [existing.x, existing.y],
       smoke: existing.entities.smoke, stable: selected.id === added.id,
       total: Object.keys(selected.entities).length, registry: selected.registry_id,
-      renamed: selected.entities.temperature, reports: t.item(added.id).textContent
+      renamed: selected.entities.temperature, reports: t.item(added.id).textContent,
+      installation:selected.installation_date,lifetime:selected.lifetime_years,
+      legacyDate:existing.installation_date,legacyLifetime:existing.lifetime_years
     };
   });
   assert.ok(setup.canFindById && setup.stable, 'Device ID search and stable configured ID');
@@ -135,6 +141,10 @@ export async function testEditor(page) {
   assert.equal(setup.registry, 'demo-reg-full');
   assert.equal(setup.renamed, 'sensor.demo_renamed_reading');
   assert.match(setup.reports, /15\s*\/\s*15/);
+  assert.equal(setup.installation,'2026-12-04');
+  assert.equal(setup.lifetime,10);
+  assert.equal(setup.legacyDate,undefined);
+  assert.equal(setup.legacyLifetime,10);
 
   const corrected = await page.evaluate(() => {
     const t = window.editorTest;
@@ -272,6 +282,33 @@ export async function testEditor(page) {
     return {defaultOn,saved:saved.air_quality_rating,restoredOff,reEnabled:t.config.air_quality_rating};
   });
   assert.deepEqual(airPreference,{defaultOn:true,saved:false,restoredOff:true,reEnabled:true});
+  const maintenance=await page.evaluate(()=>{
+    const t=window.editorTest;
+    const id=t.config.devices[0].id;
+    const field=key=>t.get('[data-input='+key+']',t.item(id));
+    const dateType=field('installation-date').type;
+    t.fill(field('installation-date'),'2024-02-29');
+    t.fill(field('lifetime-years'),'4');
+    const expiry=t.item(id).querySelector('output').textContent;
+    const edits=t.edits;
+    field('lifetime-years').value='2.5';
+    field('lifetime-years').dispatchEvent(new Event('change'));
+    const rejected=t.edits===edits;
+    t.editor.setConfig(structuredClone(t.config));
+    t.fill(field('name'),'Demomelder Wartung');
+    const after=t.config.devices.find(device=>device.id===id);
+    const confirm=window.confirm, clock=Date.now;
+    try {
+      window.confirm=()=>true;
+      Date.now=()=>new Date(2026,11,5,0,1).getTime();
+      t.action('reset-installation-date',t.item(id));
+    } finally {window.confirm=confirm;Date.now=clock;}
+    const reset=t.config.devices.find(device=>device.id===id);
+    return {dateType,expiry,rejected,edited:after.installation_date,years:after.lifetime_years,
+      reset:reset.installation_date,resetYears:reset.lifetime_years};
+  });
+  assert.deepEqual(maintenance,{dateType:'date',expiry:'Ablaufdatum · 29.02.2028',rejected:true,
+    edited:'2024-02-29',years:4,reset:'2026-12-05',resetYears:4});
   await page.evaluate(() => {
     window.editorTest.editor.remove();
     delete window.editorTest;

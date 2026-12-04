@@ -21,6 +21,10 @@ Temperatur und Luftfeuchtigkeit werden mit einer Nachkommastelle angezeigt, Batt
 
 Neben dem neutralen Batteriesymbol und Prozentwert steht ein Ladebalken mit proportionaler Füllung. Ab 30 % ist die Füllung grün, ab 20 % gelb und darunter rot. Die Farbe folgt dem ungerundeten Wert. Bei fehlenden oder ungültigen Werten bleibt der Balken grau und leer, und anstelle des Prozentwerts erscheint ein Gedankenstrich. Die konfigurierbare Warnschwelle für den Gesamtstatus und die Warnungsanzahl bleibt separat. Kritische Batteriewerte bleiben auch in kompakten Handykacheln sichtbar.
 
+Unter „Letzte Meldung“ zeigt die Detailansicht das berechnete Ablaufdatum. Pro Melder speichert die Karte ein optionales Installationsdatum (`installation_date`, gültiges Kalenderdatum im Format `YYYY-MM-DD`) und eine positive ganzzahlige Nutzungsdauer (`lifetime_years`, Standard 10). Beim Anlegen eines Eintrags oder bei der ersten Zuordnung eines leeren Eintrags wird der lokale Einrichtungstag übernommen. Bereits zugeordnete Einträge ohne Datum zeigen „Nicht hinterlegt“. Der Editor erlaubt die nachträgliche Eingabe und eine bestätigte Rücksetzung auf heute nach Gerätetausch.
+
+Das Ablaufdatum wird in Kalenderjahren berechnet und nie gespeichert. Fällt ein Jahrestag des 29. Februar in ein Nichtschaltjahr, gilt der 28. Februar. Dieselbe Regel gilt für die zweijährige Vorwarnfrist. Der neutrale Datumswert steht neben einem grünen Balken bis zum Beginn der Vorwarnfrist, gelb ab ihrem Beginn, rot ab dem Ablauftag und grau ohne gültiges Datum. Der lokale 30-Sekunden-Takt aktualisiert die Einstufung nach Mitternacht. Die Berechnung benötigt keine HA-Entität und verändert keine Alarm- oder Bedienlogik. Der visuelle Statustest simuliert die Bewertung unabhängig von den übrigen Testzuständen.
+
 Die Balken für LQI veranschaulichen die dokumentierte Zigbee2MQTT-Skala. Bei 0 bleiben die Balken leer, bei 1–64, 65–128, 129–192 und 193–255 werden ein bis vier Balken gefüllt. Die Stufen teilen die Skala in Abschnitte. Eine Bewertung der Funkverbindung oder eine Umrechnung in dBm erfolgt nicht. [Zigbee2MQTT zu Linkqualität](https://www.zigbee2mqtt.io/guide/faq/)
 
 ### Luftreinheit
