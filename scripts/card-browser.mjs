@@ -403,14 +403,14 @@ async function testRelayUi(page) {
     const emit=()=>{for(const receive of watchers)receive(structuredClone(snapshot));};
     hass.user={is_admin:true};
     hass.connection={connected:true,async subscribeMessage(receive,req){
-      if(req.type!=='rauchmelder_backend/subscribe') throw Error('Unexpected request');
+      if(req.type!=='rauchmelder_backend/subscribe' || req.api!==1) throw Error('Unexpected request');
       watchers.add(receive);
       receive(structuredClone(snapshot));
       return ()=>watchers.delete(receive);
     }};
     hass.callWS=async request=>{
       if(request.type==='config/entity_registry/list')return Object.values(hass.entities);
-      if(request.type!=='rauchmelder_backend/save')throw Error('Unexpected request');
+      if(request.type!=='rauchmelder_backend/save' || request.api!==1)throw Error('Unexpected request');
       if(request.revision!==snapshot.revision)throw {code:'conflict'};
       saves++;
       snapshot.config=structuredClone(request.config);
@@ -465,7 +465,7 @@ async function testRelayUi(page) {
   });
   assert.ok(result.disabledByDefault&&result.noWriteBeforeSave&&result.linked&&result.stale&&result.isolated&&result.hidden);
   assert.match(result.confirm,/Quelle meldet bereits Alarm/);
-  assert.match(result.dashboard,/Betriebsbereit.*Backend 0\.1\.0/);
+  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.1 · Backend 0\.1\.0/);
   assert.match(result.report,/Teilweise fehlgeschlagen/);
 
   await mount(page,1);
