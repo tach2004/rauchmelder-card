@@ -48,7 +48,8 @@ async function testLayout(page) {
           const ratio=g.airTile.width/g.temperatureTile.width;
           assert.ok(ratio>=2 && ratio<2.2,'air tile spans two desktop tracks');
         }
-        if(width>=1280 && count===4) assert.ok(g.detail.height/g.house.height<1.25,'comparable house and detail heights');
+        if(width>=1280 && count===4) assert.ok(g.detail.height/g.house.height<1.25,
+          'comparable house and detail heights at '+width+' px ('+g.house.height+' / '+g.detail.height+')');
         if(count===1 || count===2) assert.ok(g.firstTile.width<=320,'sparse desktop card width');
         assert.ok(g.add.width<=230 && g.add.width>100,'compact desktop add tile');
         if(count===10) assert.ok(g.lastTile.top>g.firstTile.top,'many desktop cards wrap');
@@ -402,14 +403,14 @@ async function testRelayUi(page) {
     const emit=()=>{for(const receive of watchers)receive(structuredClone(snapshot));};
     hass.user={is_admin:true};
     hass.connection={connected:true,async subscribeMessage(receive,req){
-      if(req.type!=='rauchmelder_backend/subscribe') throw Error('Unexpected request');
+      if(req.type!=='rauchmelder_backend/subscribe' || req.api!==1) throw Error('Unexpected request');
       watchers.add(receive);
       receive(structuredClone(snapshot));
       return ()=>watchers.delete(receive);
     }};
     hass.callWS=async request=>{
       if(request.type==='config/entity_registry/list')return Object.values(hass.entities);
-      if(request.type!=='rauchmelder_backend/save')throw Error('Unexpected request');
+      if(request.type!=='rauchmelder_backend/save' || request.api!==1)throw Error('Unexpected request');
       if(request.revision!==snapshot.revision)throw {code:'conflict'};
       saves++;
       snapshot.config=structuredClone(request.config);
@@ -464,7 +465,7 @@ async function testRelayUi(page) {
   });
   assert.ok(result.disabledByDefault&&result.noWriteBeforeSave&&result.linked&&result.stale&&result.isolated&&result.hidden);
   assert.match(result.confirm,/Quelle meldet bereits Alarm/);
-  assert.match(result.dashboard,/Betriebsbereit.*Backend 0\.1\.0/);
+  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.1 · Backend 0\.1\.0/);
   assert.match(result.report,/Teilweise fehlgeschlagen/);
 
   await mount(page,1);
@@ -958,7 +959,8 @@ async function testPreviewNativeSelection(page) {
     const first=await page.evaluate(()=>window.nativePreview.first);
     for (const [index,[field,key,code,number,value]] of [
       ['all','v','KeyV',86,'pre'], [first,'r','KeyR',82,'smoke'],
-      ['panel','n','KeyN',78,'armed_night'], ['air','s','KeyS',83,'poor'], ['battery','5','Digit5',53,'50']
+      ['panel','n','KeyN',78,'armed_night'], ['air','s','KeyS',83,'poor'], ['battery','5','Digit5',53,'50'],
+      ['lifetime','i','KeyI',73,'good']
     ].entries()) {
       await page.evaluate(field=>{
         const t=window.nativePreview;
@@ -1183,13 +1185,15 @@ async function testLargePreview(page) {
       const night=popupCard.shadowRoot.querySelector('.alarm-panel').textContent;
       choose('all','fire');
       choose('battery','25');
+      choose('lifetime','soon');
       const popupBattery=popupCard.shadowRoot.querySelector('.battery-row').dataset.batteryGrade;
+      const popupLifetime=popupCard.shadowRoot.querySelector('.lifetime-row').dataset.lifetimeGrade;
       const popupSiren=popupCard.shadowRoot.querySelector('.siren-reading').textContent;
       hass.states[config.devices[0].entities.smoke].state='on';
       card.hass=hass;
       const real=card.shadowRoot.querySelector('.summary').dataset.status;
       root.querySelector('[data-action=stop-preview]').click();
-      return {badge,night,real,popupBattery,popupSiren,closed:popup.closed,calls:hass.calls.length};
+      return {badge,night,real,popupBattery,popupLifetime,popupSiren,closed:popup.closed,calls:hass.calls.length};
     } finally {
       window.open=t.oldOpen;
       t.editor.remove();
@@ -1202,6 +1206,7 @@ async function testLargePreview(page) {
   assert.match(result.night,/Nachtmodus.*simuliert/);
   assert.equal(result.real,'smoke');
   assert.equal(result.popupBattery,'low');
+  assert.equal(result.popupLifetime,'soon');
   assert.equal(result.popupSiren,'Feueralarmsirene (simuliert)');
   assert.ok(result.closed);
 }
@@ -1242,6 +1247,7 @@ async function testLargePreviewDialog(page) {
         choose('panel','armed_night');
         choose('battery','25');
         choose('air','poor');
+        choose('lifetime','expired');
         const expand=root.querySelector('[data-action=expand-preview]');
         expand.scrollIntoView({block:'center'});
         const beforeScroll=scrollY;
@@ -1264,6 +1270,8 @@ async function testLargePreviewDialog(page) {
             states:[...shadow.querySelectorAll('.tile')].map(tile=>tile.dataset.status),
             siren:shadow.querySelector('.siren-reading').textContent,
             battery:shadow.querySelector('.battery-fill').style.width,
+            lifetime:shadow.querySelector('.lifetime-row').dataset.lifetimeGrade,
+            lifetimeColor:getComputedStyle(shadow.querySelector('.lifetime-bar')).backgroundColor,
             air:shadow.querySelector('.air-purity').dataset.airGrade,
             panel:shadow.querySelector('.alarm-panel').textContent,
             full:Boolean(shadow.querySelector('.house')&&shadow.querySelector('.alarm')),
@@ -1287,6 +1295,8 @@ async function testLargePreviewDialog(page) {
       assert.match(screen.before.siren,/Feueralarmsirene/);
       assert.match(screen.after.siren,/Ruhe/);
       assert.equal(screen.after.battery,'25%');
+      assert.equal(screen.after.lifetime,'expired');
+      assert.equal(screen.after.lifetimeColor,'rgb(255, 80, 91)');
       assert.equal(screen.after.air,'poor');
       assert.match(screen.after.panel,/Nachtmodus.*simuliert/);
       assert.match(screen.toolbar,/VISUELLER TEST – KEIN ECHTER ALARM/);
@@ -1524,6 +1534,44 @@ async function testPassiveLifecycle(page) {
   assert.deepEqual(result.nativeMore,['sensor.demo_1_temperature']);
 }
 
+async function testLifetimeMidnight(page) {
+  for (const width of [1440,390]) {
+    await page.viewport(width);
+    await mount(page,2,{controls:true});
+    const result=await page.evaluate(()=>{
+      const {config,hass}=window.demo.current;
+      const clock=Date.now, original=window.setInterval;
+      let tick;
+      window.setInterval=(callback,interval,...args)=>{
+        if (interval===30000) tick=callback;
+        return original(callback,interval,...args);
+      };
+      const first=config.devices[0];
+      first.installation_date='2026-12-04';
+      first.lifetime_years=10;
+      const card=document.createElement('rauchmelder-card');
+      try {
+        Date.now=()=>new Date(2036,11,3,23,59).getTime();
+        hass.states[first.entities.smoke].state='on';
+        card.setConfig(config);
+        card.hass=hass;
+        window.demo.host.replaceChildren(card);
+        const row=card.shadowRoot.querySelector('.lifetime-row');
+        const bar=row.querySelector('.lifetime-bar'), value=row.querySelector('.lifetime-value');
+        const previous=row.dataset.lifetimeGrade;
+        Date.now=()=>new Date(2036,11,4).getTime();
+        tick();
+        const alarms=card.shadowRoot.querySelector('.summary').dataset.status;
+        return {previous,grade:row.dataset.lifetimeGrade,text:value.textContent,alarms,calls:hass.calls.length,
+          color:getComputedStyle(bar).backgroundColor,neutral:getComputedStyle(value).color!==getComputedStyle(bar).backgroundColor,
+          fits:row.scrollWidth<=row.clientWidth+1};
+      } finally {card.remove();Date.now=clock;window.setInterval=original;}
+    });
+    assert.deepEqual(result,{previous:'soon',grade:'expired',text:'04.12.2036',alarms:'smoke',calls:0,
+      color:'rgb(255, 80, 91)',neutral:true,fits:true});
+  }
+}
+
 async function testReconnectDoesNotResumeCommands(page) {
   await mount(page,2,{controls:true});
   const result=await page.evaluate(async()=>{
@@ -1607,6 +1655,7 @@ export async function testCard(page) {
   await testStopAfterReload(page);
   await testStopGroupAndCommunication(page);
   await testPassiveLifecycle(page);
+  await testLifetimeMidnight(page);
   await testReconnectDoesNotResumeCommands(page);
   await testNativeAlarmPresentation(page);
 }

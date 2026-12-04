@@ -1,7 +1,7 @@
 {
   "domain": "rauchmelder_backend",
   "name": "Rauchmelder Backend",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "documentation": "https://github.com/tach2004/rauchmelder-card",
   "issue_tracker": "https://github.com/tach2004/rauchmelder-card/issues",
   "codeowners": ["@tach2004"],

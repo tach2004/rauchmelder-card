@@ -28,6 +28,7 @@ namespace Rauchmelder {
     private previewAir?: Record<AirField,State>;
     private previewBattery?: State;
     private previewRelay?: RelayExample;
+    private previewLifetimeGrade: LifetimeGrade = 'unknown';
     private relay = new RelayConnection(()=>this.renderRelay());
     private relayView?: HTMLElement;
     private relayMessage = '';
@@ -68,10 +69,12 @@ namespace Rauchmelder {
         this.connectRelay();
       }
     }
-    setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string, air: AirGrade = 'unknown', battery?: number, relay?: RelayExample) {
+    setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string, air: AirGrade = 'unknown', battery?: number,
+      relay?: RelayExample, lifetime: LifetimeGrade = 'unknown') {
       const wasPreview = Boolean(this.preview), hadPanel = Boolean(this.previewPanel);
       this.preview = new Map(states);
       this.previewRelay = relay;
+      this.previewLifetimeGrade = lifetime;
       this.previewPanel = panel && Object.hasOwn(panelNames,panel) ? panel : undefined;
       const index = air === 'unknown' ? undefined : demoAirIndex[air];
       this.previewAir = index === undefined ? undefined : {
@@ -397,6 +400,24 @@ namespace Rauchmelder {
       return row;
     }
 
+    private lifetimeRow(source: DeviceSource) {
+      const row = el('div','row datum lifetime-row');
+      const bar = el('span','lifetime-bar');
+      bar.setAttribute('aria-hidden','true');
+      const value = el('span','lifetime-value');
+      const reading = el('span','reading');
+      reading.append(bar,value);
+      row.append(icon('calendar'),el('span','row-label','Ablaufdatum'),reading);
+      this.live.push(() => {
+        const {grade,text} = this.preview ? previewLifetime(this.previewLifetimeGrade) : lifetimeDisplay(source());
+        row.dataset.lifetimeGrade = grade;
+        value.textContent = text;
+        value.title = lifetimeLabels[grade];
+        value.setAttribute('aria-label',text + ' · ' + lifetimeLabels[grade]);
+      });
+      return row;
+    }
+
     private row(source: DeviceSource, f: keyof typeof rowIcons, clickable: boolean) {
       const row = clickable ? button('', () => this.more(source().entities[f]), 'row datum') : el('span', 'row');
       if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
@@ -508,7 +529,7 @@ namespace Rauchmelder {
       report.append(this.badge(source), this.connection(source));
       this.live.push(() => colored(box,this.state(source())));
       data.append(report,this.sirenRow(source,true),this.text('small','request-note',() => this.requestText(source())),
-        this.batteryRow(source,true),this.row(source,'linkquality',true),this.row(source,'last_seen',true));
+        this.batteryRow(source,true),this.row(source,'linkquality',true),this.row(source,'last_seen',true),this.lifetimeRow(source));
       const product = el('div', 'product');
       product.append(photo(assets.detector, 'device-photo', 'Rauchwarnmelder von unten'));
       top.append(data, product);

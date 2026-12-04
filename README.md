@@ -52,6 +52,8 @@ Unter **Darstellung Desktop** kannst du die maximale Breite, die Schriftgröße 
 
 Neben dem Prozentwert zeigt ein farbig gefüllter Ladebalken den Batteriestand proportional an. Symbol und Zahlenwert bleiben neutral. Die individuelle Sirenenmeldung erscheint in der Detailansicht und auf jeder Gerätekachel.
 
+Für jeden Melder kannst du im Karteneditor das Installationsdatum und die Nutzungsdauer einstellen. Neue Einträge übernehmen den lokalen Einrichtungstag in der Karte und starten mit zehn Jahren. Wenn der Melder an einem anderen Tag in Betrieb genommen wurde, korrigiere das Datum im Editor. Bei bestehenden Einträgen ohne Datum kannst du das tatsächliche Installationsdatum nachtragen. Das berechnete Ablaufdatum in der Detailansicht ist eine Wartungserinnerung. Berücksichtige abweichende Herstellervorgaben und aufgedruckte Austauschdaten.
+
 Die Messwertkacheln öffnen die nativen Entitätsdetails in Home Assistant. Letzte Kommunikation zeigt die Zeit seit der letzten Meldung und den exakten Zeitstempel. LQI bleibt ein Zahlenwert mit Balken für die Skala von 0 bis 255. [Messwertformatierung und LQI-Stufen](SPEC.md#messwerte)
 
 Die Kachel **Luftreinheit** zeigt AQI und eCO₂ mit getrennten Links zu ihren Entitätsdetails. eCO₂ ist ein aus AQI abgeleiteter Schätzwert für das CO₂-Äquivalent. Die Twinguard-Bewertung zeigt **Gut** unter AQI 50, **Mittel** von 50 bis einschließlich 100 und **Schlecht** über 100. Die Skala hat drei gleich breite Bewertungsbereiche. [Grenzwerte und Quellen](SPEC.md#luftreinheit)
