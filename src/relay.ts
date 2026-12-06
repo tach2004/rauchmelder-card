@@ -1,5 +1,5 @@
 namespace Rauchmelder {
-  export const relayVersion = '0.1.1';
+  export const relayVersion = '0.1.2';
   const protocol = 1;
   const endpoint = 'rauchmelder_backend/';
   export const relayKinds = {
@@ -55,12 +55,16 @@ namespace Rauchmelder {
     connect(hass: Hass | undefined, retry = false) {
       const connection = hass?.connection;
       if (!retry && connection && connection === this.connection && hass?.connected !== false && connection.connected !== false) return;
-      this.disconnect();
       if (!connection?.subscribeMessage || hass?.connected === false || connection.connected === false) {
-        this.state = connection?.connected === false || hass?.connected === false ? 'unavailable' : 'not_installed';
-        this.changed();
+        const state = connection?.connected === false || hass?.connected === false ? 'unavailable' : 'not_installed';
+        if (retry || this.connection || this.state !== state) {
+          this.disconnect();
+          this.state = state;
+          this.changed();
+        }
         return;
       }
+      this.disconnect();
       this.connection = connection;
       if (hass?.user?.is_admin === false) {
         this.state = 'unauthorized';

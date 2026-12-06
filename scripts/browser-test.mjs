@@ -8,6 +8,11 @@ import {basename, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {testEditor} from './editor-browser.mjs';
 import {testCard} from './card-browser.mjs';
+import {benchmark} from './performance-browser.mjs';
+
+const benchmarking = process.argv.includes('--benchmark');
+const bundleArgument = process.argv.indexOf('--bundle');
+const bundle = readFileSync(bundleArgument < 0 ? 'dist/rauchmelder-card.js' : process.argv[bundleArgument+1]);
 
 const fixtureHtml = `<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -21,7 +26,8 @@ html.dark{color-scheme:dark;--card-background-color:#16262f;--primary-text-color
 <script type="module" src="/card.js"></script><script type="module" src="/fixture.js"></script></body></html>`;
 const files = new Map([
   ['/', ['text/html; charset=utf-8', fixtureHtml]],
-  ['/card.js', ['text/javascript', readFileSync('dist/rauchmelder-card.js')]],
+  ['/card.js', ['text/javascript', benchmarking ?
+    Buffer.concat([bundle,Buffer.from('\nglobalThis.demoModel = Rauchmelder;')]) : bundle]],
   ['/fixture.js', ['text/javascript', readFileSync(new URL('./browser-fixture.mjs', import.meta.url))]],
   ['/local/demo.webp', ['image/webp', readFileSync('src/assets/house-cutaway.webp')]],
 ]);
@@ -93,7 +99,7 @@ try {
   function send(method,params={}) {
     const id=++nextId;
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{pending.delete(id);reject(Error('Timed out: '+method));},15000);
+      const timer=setTimeout(()=>{pending.delete(id);reject(Error('Timed out: '+method));},benchmarking ? 60000 : 15000);
       pending.set(id,{resolve,reject,timer});
       socket.send(JSON.stringify({id,method,params}));
     });
@@ -133,8 +139,12 @@ try {
     await ready();
   };
   await ready();
-  await testCard(page);
-  await testEditor(page);
+  if (benchmarking) {
+    await benchmark(page,send);
+  } else {
+    await testCard(page);
+    await testEditor(page);
+  }
   if (process.argv.includes('--screenshots')){
     const out=process.argv[process.argv.indexOf('--screenshots')+1];
     assert.ok(out,'Provide a screenshot directory');
@@ -198,7 +208,8 @@ try {
     await capture('details-handy-quer',{x:0,y:0,width:844,height:390,scale:1});
   }
   assert.deepEqual(problems,[], 'Browser errors or unexpected network traffic');
-  console.log('Chromium: card and editor acceptance tests passed with synthetic data.');
+  console.log(benchmarking ? 'Chromium: benchmark completed with synthetic data.' :
+    'Chromium: card and editor acceptance tests passed with synthetic data.');
 } finally {
   socket?.close();
   for (const browser of browserProcesses) {

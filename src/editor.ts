@@ -217,9 +217,9 @@ namespace Rauchmelder {
       return {key:id,name:typeof friendly === 'string' ? friendly : id};
     }
 
-    private scope(device: Device): Scope {
+    private scope(device: Device, h = this.source): Scope {
       const smoke = device.entities.smoke;
-      return {smoke, deviceId:device.registry_id || this.source?.entities?.[smoke || '']?.device_id || undefined};
+      return {smoke, deviceId:device.registry_id || h?.entities?.[smoke || '']?.device_id || undefined};
     }
 
     private mergeDetected(device: Device, result: Device['entities']) {
@@ -265,9 +265,9 @@ namespace Rauchmelder {
       field?.focus();
     }
 
-    private deviceForm(device: Device, index: number, h: Hass | undefined) {
+    private deviceForm(device: Device, index: number, h: Hass | undefined, groups?:ReadonlyMap<string,string[]>) {
       const node = el('fieldset', 'section-body device'); node.dataset.deviceId = device.id;
-      const scope = this.scope(device);
+      const scope = this.scope(device,h);
       const currentKey = scope.deviceId || scope.smoke || '';
       const reportedName = scope.deviceId && h?.devices?.[scope.deviceId];
       const currentName = reportedName && (reportedName.name_by_user || reportedName.name);
@@ -324,7 +324,7 @@ namespace Rauchmelder {
         node.append(el('p','hint','Doppelte Zuordnung. Wähle für diesen Eintrag einen anderen Melder oder entferne den Eintrag.'));
       }
       const assigned = Object.keys(device.entities).length;
-      const detected = discover(h,scope);
+      const detected = discover(h,scope,groups);
       const actions = el('div','tools');
       const move = (offset:number) => {
         const devices = this.c.devices;
@@ -792,9 +792,10 @@ namespace Rauchmelder {
       const focusIndex = active ? Array.from(this.root.querySelectorAll(focusControls)).indexOf(active) : -1;
       const form = el('div','form');
       const h = this.source;
+      const groups = this.c.devices.length > 1 ? stateEntitiesByDevice(h) : undefined;
       const devices = this.section('devices','Rauchmelder',
         this.action('add-device','Rauchmelder hinzufügen',()=>this.addDevice()),
-        ...this.c.devices.map((device,index)=>this.deviceForm(device,index,h)));
+        ...this.c.devices.map((device,index)=>this.deviceForm(device,index,h,groups)));
       const general = this.section('general','Allgemein',
         this.field('Titel','title',this.c.title,v=>{this.c.title=v;this.save();}),
         this.check('Statusanimationen anzeigen','animations',this.c.animations,v=>{this.c.animations=v;this.save();}),
