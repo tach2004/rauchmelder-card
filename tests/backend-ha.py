@@ -2,10 +2,12 @@
 import asyncio
 import ast
 from copy import deepcopy
+from os import getenv
 from pathlib import Path
 from runpy import run_path
 from zipfile import ZipFile
 from tempfile import TemporaryDirectory
+from time import perf_counter, process_time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -221,6 +223,54 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(self.panel, "triggered")
         await self.settle()
         self.assertEqual(self.calls[-1], (self.devices[0]["alarm"], "burglar"), self.engine.snapshot()["events"])
+
+    async def test_simultaneous_and_sequential_smoke_without_dashboard(self):
+        self.devices.extend(self.device(index) for index in (4, 5, 6))
+        await self.save(self.rule("smoke", 0, 2, 3), self.rule("smoke", 1, 3, 4),
+                        self.rule("smoke", 5, 6), self.rule("fire", 2, 5))
+        self.assertFalse(self.engine.subscribers)
+        listeners = len(self.engine.listeners)
+        ready = asyncio.Event()
+        limit = 3
+
+        async def service(call):
+            self.calls.append((call.domain, call.service, call.data["entity_id"], call.data["option"]))
+            if len(self.calls) == limit:
+                ready.set()
+
+        self.hass.services.async_register("select", "select_option", service)
+        def commands(indices):
+            return [("select", "select_option", self.devices[index]["alarm"], "fire") for index in indices]
+        with patch.object(self.engine.store, "async_save", wraps=self.engine.store.async_save) as writes:
+            start, cpu = perf_counter(), process_time()
+            self.report(0, "smoke", "on")
+            self.report(1, "smoke", "on")
+            await asyncio.wait_for(ready.wait(), 2)
+            simultaneous_ms = (perf_counter() - start) * 1000
+            simultaneous_cpu_ms = (process_time() - cpu) * 1000
+            await self.settle()
+            self.assertCountEqual(self.calls, commands((2, 3, 4)))
+            self.report(0, "smoke", "on")
+            self.report(2, "siren", "fire")
+            await self.settle()
+            self.assertEqual(len(self.calls), 3)
+            ready.clear()
+            limit = 4
+            start, cpu = perf_counter(), process_time()
+            self.report(5, "smoke", "on")
+            await asyncio.wait_for(ready.wait(), 2)
+            sequential_ms = (perf_counter() - start) * 1000
+            sequential_cpu_ms = (process_time() - cpu) * 1000
+            await self.settle()
+            self.assertEqual(self.calls[3:], commands((6,)))
+            if getenv("RM_BENCHMARK"):
+                from resource import getrusage, RUSAGE_SELF
+                print({"trace": [sorted(self.calls[:3]), self.calls[3:]], "listeners": listeners,
+                       "subscribers": len(self.engine.subscribers),
+                       "writes": writes.await_count, "pending_tasks": len(self.engine.workers),
+                       "simultaneous_ms": simultaneous_ms, "sequential_ms": sequential_ms,
+                       "simultaneous_cpu_ms": simultaneous_cpu_ms, "sequential_cpu_ms": sequential_cpu_ms,
+                       "peak_rss_kib": getrusage(RUSAGE_SELF).ru_maxrss})
 
     async def test_partial_failures_unavailable_and_manual_clear(self):
         await self.save(self.rule("smoke", 0, 1, 2, 3))

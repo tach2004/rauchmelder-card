@@ -20,10 +20,34 @@ namespace Rauchmelder {
       id?:string; name?:string | null; name_by_user?:string | null;
       model?:string | null; model_id?:string | null; manufacturer?:string | null;
     }>;
-    connected?: boolean; connection?: {connected?: boolean; subscribeMessage?<T>(receive: (message:T)=>void, request:Record<string,unknown>):Promise<()=>void>}; user?: {is_admin?:boolean};
+    connected?: boolean; connection?: {connected?: boolean; subscribeMessage?<T>(receive: (message:T)=>void, request:Record<string,unknown>):Promise<()=>void>}; user?: {id?:string; is_admin?:boolean};
     callWS?<T>(request: Record<string, unknown>): Promise<T>;
     callService(domain:string, service:string, data:Record<string, unknown>): Promise<unknown>;
   };
+  type FullRegistry = Record<string, RegistryEntry>;
+  const pendingRegistries = new WeakMap<NonNullable<Hass['connection']>,Map<string,Promise<FullRegistry|undefined>>>();
+  const registryUser = (h: Hass) => h.user?.id ? JSON.stringify([h.user.id,h.user.is_admin]) : undefined;
+
+  function loadEntityRegistry(h: Hass, user: string | undefined) {
+    const fetch = async () => {
+      const entries = await h.callWS!<RegistryEntry[]>({type:'config/entity_registry/list'});
+      if (Array.isArray(entries)) {
+        return Object.fromEntries(entries.filter(entry => entityId(entry.entity_id)).map(entry => [entry.entity_id,entry]));
+      }
+    };
+    if (!h.connection || !user) return fetch();
+    const connection = h.connection;
+    let pending = pendingRegistries.get(connection);
+    if (!pending) pendingRegistries.set(connection,pending = new Map());
+    const existing = pending.get(user);
+    if (existing) return existing;
+    const request = fetch().finally(() => {
+      if (pending.get(user) === request) pending.delete(user);
+    });
+    pending.set(user,request);
+    return request;
+  }
+
   export class EntityRegistryView {
     private connection?: Hass['connection'];
     private provider?: Hass['callWS'];
@@ -31,6 +55,8 @@ namespace Rauchmelder {
     private display?: Hass['entities'];
     private combined?: Hass['entities'];
     private request?: object;
+    private user?: string;
+    private admin?: boolean;
     private sawDisplay = false;
 
     reset() {
@@ -42,15 +68,21 @@ namespace Rauchmelder {
     }
 
     update(h: Hass, changed: () => void) {
-      if (h.connection !== this.connection || (!h.connection && h.callWS !== this.provider) ||
-          h.connected === false || h.connection?.connected === false) this.reset();
+      const user = registryUser(h);
+      const offline = h.connected === false || h.connection?.connected === false;
+      if (offline && h.connection && user) pendingRegistries.get(h.connection)?.delete(user);
+      if (h.connection !== this.connection || user !== this.user || h.user?.is_admin !== this.admin ||
+          (!h.connection && h.callWS !== this.provider) ||
+          offline) this.reset();
+      this.user = user;
+      this.admin = h.user?.is_admin;
       this.connection = h.connection;
       this.provider = h.callWS;
-      if (!h.callWS || this.request || h.connected === false || h.connection?.connected === false) return;
+      if (!h.callWS || this.request || offline) return;
       const request = this.request = {};
-      void h.callWS<RegistryEntry[]>({type:'config/entity_registry/list'}).then(entries => {
-        if (this.request !== request || !Array.isArray(entries)) return;
-        this.full = Object.fromEntries(entries.filter(entry => entityId(entry.entity_id)).map(entry => [entry.entity_id, entry]));
+      void loadEntityRegistry(h,user).then(full => {
+        if (this.request !== request || !full) return;
+        this.full = full;
         this.combined = undefined;
         changed();
       }).catch(() => {
@@ -60,7 +92,12 @@ namespace Rauchmelder {
 
     source(h?: Hass): Hass | undefined {
       if (!h || !this.full) return h;
-      if (h.entities && Object.keys(h.entities).length) this.sawDisplay = true;
+      if (!this.sawDisplay && h.entities) {
+        // Check for the first live entry without allocating an array of the registry keys.
+        for (const id in h.entities) {
+          if (Object.hasOwn(h.entities,id)) { this.sawDisplay = true; break; }
+        }
+      }
       if (!this.sawDisplay) return {...h, entities:this.full};
       if (!this.combined || h.entities !== this.display) {
         this.display = h.entities;
@@ -388,17 +425,17 @@ namespace Rauchmelder {
     if (d.entities.siren_state && !known(siren)) return 'unknown';
     return 'online';
   }
-  export function status(h:Hass|undefined,d:Device,c:Config,now=Date.now()):Status {
+  export function status(h:Hass|undefined,d:Device,c:Config,now=Date.now(), knownReach?:Reachability, knownLow?:boolean):Status {
     const smoke=get(h,d,'smoke'), mode=get(h,d,'siren_state')?.state;
     if (smoke?.state==='on') return 'smoke';
     if (mode==='fire') return 'fire';
     if (mode==='pre_alarm') return 'pre';
     if (mode==='burglar') return 'burglar';
-    const connection = reachability(h,d,c,now);
+    const connection = knownReach ?? reachability(h,d,c,now);
     if (connection!=='online') return connection;
     if (smoke?.state!=='off' || !['clear','self_test','silenced'].includes(mode || '')) return 'unknown';
     if (mode==='self_test') return 'test';
-    if (lowBattery(h,d,c)) return 'battery';
+    if (knownLow ?? lowBattery(h,d,c)) return 'battery';
     if (d.entities.battery && batteryLevel(get(h,d,'battery'))===undefined) return 'unknown';
     return mode==='silenced' ? 'silenced' : 'ok';
   }
@@ -439,23 +476,30 @@ namespace Rauchmelder {
       identityKeys(h, deviceSource(device)).some(key => keys.includes(key)));
   }
 
-  export function summary(h: Hass | undefined, c: Config, now = Date.now(), preview?: ReadonlyMap<string, Status>) {
-    const statuses = new Map(c.devices.map(d => [d.id, preview ? preview.get(d.id) ?? 'unknown' : status(h,d,c,now)]));
-    const states = [...statuses.values()];
+  export function devicePresentation(h:Hass|undefined,d:Device,c:Config,now:number,preview?:ReadonlyMap<string,Status>) {
+    if (preview) {
+      const state = preview.get(d.id) ?? 'unknown';
+      return {state,reach:state === 'offline' || state === 'unknown' ? state : 'online' as const,low:state==='battery'};
+    }
+    const reach = reachability(h,d,c,now), low = lowBattery(h,d,c);
+    return {state:status(h,d,c,now,reach,low),reach,low};
+  }
+  export function summary(h: Hass | undefined, c: Config, now = Date.now(), preview?: ReadonlyMap<string, Status>,
+    views = new Map(c.devices.map(d => [d.id,devicePresentation(h,d,c,now,preview)]))) {
+    const states = c.devices.map(d => views.get(d.id)!.state);
     const groups = deviceGroups(h,c.devices);
-    const online = groups.filter(group => group.some(d => preview
-      ? !['unknown','offline'].includes(statuses.get(d.id)!)
-      : reachability(h,d,c,now)==='online')).length;
+    const online = groups.filter(group => group.some(d => views.get(d.id)!.reach==='online')).length;
     return {
       states, total: groups.length, duplicates: c.devices.length - groups.length,
       worst: states.reduce<Status>((a,b)=>info[b].rank>info[a].rank ? b : a,states.length ? 'ok' : 'unknown'),
-      normal: groups.filter(group => group.every(d => statuses.get(d.id)==='ok')).length,
-      alarms: groups.filter(group => group.some(d => alarmStatus(statuses.get(d.id)!))).length,
+      normal: groups.filter(group => group.every(d => views.get(d.id)!.state==='ok')).length,
+      alarms: groups.filter(group => group.some(d => alarmStatus(views.get(d.id)!.state))).length,
       online,
-      offline: groups.filter(group => group.every(d => ['offline','unknown'].includes(statuses.get(d.id)!) ||
-        (!preview && reachability(h,d,c,now)!=='online'))).length,
-      batteries: groups.filter(group => group.some(d => preview
-        ? statuses.get(d.id)==='battery' : lowBattery(h,d,c))).length
+      offline: groups.filter(group => group.every(d => {
+        const {state,reach}=views.get(d.id)!;
+        return state==='offline' || state==='unknown' || reach!=='online';
+      })).length,
+      batteries: groups.filter(group => group.some(d => views.get(d.id)!.low)).length
     };
   }
   const integer = new Intl.NumberFormat('de-DE',{maximumFractionDigits:0});
@@ -582,10 +626,23 @@ namespace Rauchmelder {
     const options = attributes?.options;
     return field==='alarm' && Array.isArray(options) && ['stop','pre_alarm','fire','burglar'].every(v=>options.includes(v));
   }
-  function members(h:Hass, choice:DiscoverySource):string[] {
+  export function stateEntitiesByDevice(h?: Hass) {
+    if (!h?.entities || !Object.keys(h.entities).length) return;
+    const groups = new Map<string,string[]>();
+    for (const id of Object.keys(h.states)) {
+      const owner = h.entities[id]?.device_id;
+      if (!owner) continue;
+      const group = groups.get(owner);
+      if (group) group.push(id);
+      else groups.set(owner,[id]);
+    }
+    return groups;
+  }
+  function members(h:Hass, choice:DiscoverySource, groups?:ReadonlyMap<string,string[]>):string[] {
     const smokeDevice = h.entities?.[choice.smoke || '']?.device_id;
     if (smokeDevice && choice.deviceId && smokeDevice!==choice.deviceId) return [];
     const device = choice.deviceId || smokeDevice;
+    if (device && groups) return groups.get(device) ?? [];
     if (device && h.entities && Object.keys(h.entities).length) {
       return Object.keys(h.states).filter(id=>h.entities?.[id]?.device_id===device);
     }
@@ -627,11 +684,11 @@ namespace Rauchmelder {
       Number(matchesField(h,b,field))-Number(matchesField(h,a,field)) || a.localeCompare(b,'de')
     );
   }
-  export function discover(h:Hass|undefined,choice:DiscoverySource) {
+  export function discover(h:Hass|undefined,choice:DiscoverySource,groups?:ReadonlyMap<string,string[]>) {
     const entities:Device['entities'] = {};
     const ambiguous:Field[] = [];
     if (h) {
-      const ids = members(h,choice);
+      const ids = members(h,choice,groups);
       for (const field of profileFields) {
         if (field==='smoke' && entityId(choice.smoke,'binary_sensor') && ids.includes(choice.smoke)) {
           entities.smoke = choice.smoke;

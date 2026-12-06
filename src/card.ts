@@ -2,6 +2,15 @@ namespace Rauchmelder {
   type DeviceSource = () => Device;
   const demoAirIndex: Record<Exclude<AirGrade,'unknown'>,number> = {good:25,medium:75,poor:240};
   const rowIcons = { linkquality: 'signal', last_seen: 'clock' } as const;
+  const setText = (node: HTMLElement,value: string) => {
+    if (node.textContent !== value) node.textContent = value;
+  };
+  const setAttribute = (node: HTMLElement,name: string,value: string) => {
+    if (node.getAttribute(name) !== value) node.setAttribute(name,value);
+  };
+  const setDisabled = (node: HTMLButtonElement,value: boolean) => {
+    if (node.disabled !== value) node.disabled = value;
+  };
   const actionText: Record<Action, string> = {
     pre_alarm:'Voralarm auslösen', fire:'Feueralarmsirene testen', burglar:'Einbruchalarm auslösen',
     self_test:'Selbsttest starten', stop:'Sirene stoppen'
@@ -45,7 +54,11 @@ namespace Rauchmelder {
     private timer?: ReturnType<typeof setInterval>;
     private busy = false;
     private message = '';
-    private fingerprint = '';
+    private inputs: unknown[] = [];
+    private presentation?: {
+      devices: Map<string,ReturnType<typeof devicePresentation>>;
+      air: Map<string,ReturnType<typeof assessAirPurity>>;
+    };
     private ids: string[] = [];
     private totals = summary(undefined, this.c);
 
@@ -83,6 +96,8 @@ namespace Rauchmelder {
       };
       this.previewBattery = battery === undefined ? undefined : {state:String(battery),attributes:{unit_of_measurement:'%'}};
       if (!wasPreview || hadPanel !== Boolean(this.previewPanel)) {
+        clearInterval(this.timer);
+        this.timer = undefined;
         this._h = undefined;
         this.relay.disconnect();
         this.registry.reset();
@@ -162,30 +177,65 @@ namespace Rauchmelder {
       this.registry.reset();
       this.relay.disconnect();
       this.requests.clear();
+      this.inputs.length = 0;
     }
-    private refresh(force = false) {
-      const hass = this.source;
-      const entities = this.ids.map(id => {
+
+    private displayInputsChanged(hass?: Hass) {
+      // Copy only the values used by the view, including the contents of Select options.
+      // A new top-level HA snapshot usually changes entities unrelated to this card.
+      let index = 0;
+      let changed = false;
+      const read = (value: unknown) => {
+        if (!Object.is(this.inputs[index],value)) {
+          this.inputs[index] = value;
+          changed = true;
+        }
+        index++;
+      };
+      read(hass?.connected);
+      read(hass?.connection);
+      read(hass?.connection?.connected);
+      read(hass?.user?.is_admin);
+      for (const id of this.ids) {
         const state = hass?.states[id];
         const entry = hass?.entities?.[id];
         const attributes = state?.attributes;
-        return [state?.state, state?.last_updated, state?.last_reported, state?.last_changed, attributes?.unit_of_measurement,
-          attributes?.options, attributes?.device_class, attributes?.supported_features, entry?.device_id, entry?.device_class,
-          entry?.original_device_class, entry?.translation_key, entry?.original_name, entry?.unique_id];
-      });
-      const eco2Profiles = this.c.air_quality_rating ? this.c.devices.map(d => isTwinguardEco2(hass,d)) : [];
-      const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities, eco2Profiles]);
-      if (!force && fingerprint === this.fingerprint) return;
-      this.fingerprint = fingerprint;
-      this.totals = summary(hass, this.c, Date.now(), this.preview);
-      for (const update of this.live) update();
+        read(state?.state); read(state?.last_updated); read(state?.last_reported); read(state?.last_changed);
+        read(attributes?.unit_of_measurement); read(attributes?.device_class); read(attributes?.supported_features);
+        const options = attributes?.options;
+        read(Array.isArray(options) ? options.length : undefined);
+        if (Array.isArray(options)) for (const option of options) read(option);
+        read(entry?.device_id); read(entry?.device_class); read(entry?.original_device_class);
+        read(entry?.translation_key); read(entry?.original_name); read(entry?.unique_id); read(entry?.platform); read(entry?.disabled_by);
+      }
+      if (this.c.air_quality_rating) for (const device of this.c.devices) {
+        const owner = hass?.entities?.[device.entities.eco2 || '']?.device_id;
+        const profile = owner ? hass?.devices?.[owner] : undefined;
+        read(profile?.model_id); read(profile?.model); read(profile?.manufacturer);
+      }
+      if (this.inputs.length !== index) {
+        this.inputs.length = index;
+        changed = true;
+      }
+      return changed;
+    }
+
+    private refresh(force = false) {
+      const hass = this.source;
+      if (!this.displayInputsChanged(hass) && !force) return;
+      const now = Date.now();
+      const devices = new Map(this.c.devices.map(device => [device.id,devicePresentation(hass,device,this.c,now,this.preview)]));
+      this.presentation = {devices,air:new Map()};
+      try {
+        this.totals = summary(hass,this.c,now,this.preview,devices);
+        for (const update of this.live) update();
+      } finally {
+        this.presentation = undefined;
+      }
     }
     private text<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, read: () => string) {
       const node = el(tag, cls);
-      this.live.push(() => {
-        const value = read();
-        if (node.textContent !== value) node.textContent = value;
-      });
+      this.live.push(() => setText(node,read()));
       return node;
     }
     private value(d: Device, f: Field) {
@@ -196,13 +246,16 @@ namespace Rauchmelder {
       return this.preview ? this.previewAir?.[field] : get(this._h,d,field);
     }
     private airRating(d: Device) {
-      return assessAirPurity(this.airReading(d,'aqi'),this.airReading(d,'eco2'),isTwinguardEco2(this.source,d));
+      const cache = this.presentation?.air;
+      const result = cache?.get(d.id) ?? assessAirPurity(this.airReading(d,'aqi'),this.airReading(d,'eco2'),isTwinguardEco2(this.source,d));
+      cache?.set(d.id,result);
+      return result;
     }
-    private state(d: Device) { return this.preview ? this.preview.get(d.id) ?? 'unknown' : status(this.source,d,this.c); }
+    private state(d: Device) { return this.presentation?.devices.get(d.id)?.state ??
+      (this.preview ? this.preview.get(d.id) ?? 'unknown' : status(this.source,d,this.c)); }
     private reachable(d: Device): Reachability {
-      const state = this.state(d);
-      if (this.preview) return state === 'offline' || state === 'unknown' ? state : 'online';
-      return reachability(this.source,d,this.c);
+      return this.presentation?.devices.get(d.id)?.reach ??
+        devicePresentation(this.source,d,this.c,Date.now(),this.preview).reach;
     }
     private more(id?: string) { if (!this.preview) more(this,id); }
     private requestText(device: Device) {
@@ -229,8 +282,8 @@ namespace Rauchmelder {
       this.live.push(() => {
         const {status,label} = this.sirenReport(source());
         colored(row,status);
-        reading.textContent = label + (this.preview ? ' (simuliert)' : '');
-        if (row instanceof HTMLButtonElement) row.disabled = Boolean(this.preview) || !source().entities.siren_state;
+        setText(reading,label + (this.preview ? ' (simuliert)' : ''));
+        if (row instanceof HTMLButtonElement) setDisabled(row,Boolean(this.preview) || !source().entities.siren_state);
       });
       return row;
     }
@@ -326,8 +379,8 @@ namespace Rauchmelder {
       this.live.push(() => {
         const st = this.state(d);
         colored(node, st);
-        node.setAttribute('aria-pressed', String(this.selected === d));
-        node.setAttribute('aria-label', [node.dataset.label || d.name, this.preview ? previewLabel(st) : info[st].label].join(', '));
+        setAttribute(node,'aria-pressed',String(this.selected === d));
+        setAttribute(node,'aria-label',[node.dataset.label || d.name,this.preview ? previewLabel(st) : info[st].label].join(', '));
       });
     }
     private house() {
@@ -372,7 +425,7 @@ namespace Rauchmelder {
     private connection(source: DeviceSource) {
       const labels = { online: 'Erreichbar', offline: 'Offline', unknown: 'Erreichbarkeit unbekannt' };
       const tag = this.text('span', 'reach', () => labels[this.reachable(source())]);
-      this.live.push(() => { tag.dataset.reach = this.reachable(source()); });
+      this.live.push(() => { setAttribute(tag,'data-reach',this.reachable(source())); });
       return tag;
     }
     private batteryRow(source: DeviceSource, clickable: boolean) {
@@ -389,13 +442,14 @@ namespace Rauchmelder {
       this.live.push(() => {
         const device = source();
         const {level,grade,text} = batteryDisplay(this.preview ? this.previewBattery : get(this._h,device,'battery'));
-        fill.style.width = (level ?? 0) + '%';
+        const width = (level ?? 0) + '%';
+        if (fill.style.width !== width) fill.style.width = width;
         fill.toggleAttribute('hidden',level === undefined);
-        row.dataset.batteryGrade = grade;
-        value.textContent = text;
+        setAttribute(row,'data-battery-grade',grade);
+        setText(value,text);
         row.classList.toggle('low',grade === 'critical' ||
-          (this.preview ? this.state(device)==='battery' : lowBattery(this._h,device,this.c)));
-        if (row instanceof HTMLButtonElement) row.disabled = Boolean(this.preview) || !device.entities.battery;
+          (this.presentation?.devices.get(device.id)?.low ?? lowBattery(this._h,device,this.c)));
+        if (row instanceof HTMLButtonElement) setDisabled(row,Boolean(this.preview) || !device.entities.battery);
       });
       return row;
     }
@@ -410,25 +464,25 @@ namespace Rauchmelder {
       row.append(icon('calendar'),el('span','row-label','Ablaufdatum'),reading);
       this.live.push(() => {
         const {grade,text} = this.preview ? previewLifetime(this.previewLifetimeGrade) : lifetimeDisplay(source());
-        row.dataset.lifetimeGrade = grade;
-        value.textContent = text;
-        value.title = lifetimeLabels[grade];
-        value.setAttribute('aria-label',text + ' · ' + lifetimeLabels[grade]);
+        setAttribute(row,'data-lifetime-grade',grade);
+        setText(value,text);
+        setAttribute(value,'title',lifetimeLabels[grade]);
+        setAttribute(value,'aria-label',text + ' · ' + lifetimeLabels[grade]);
       });
       return row;
     }
 
     private row(source: DeviceSource, f: keyof typeof rowIcons, clickable: boolean) {
       const row = clickable ? button('', () => this.more(source().entities[f]), 'row datum') : el('span', 'row');
-      if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
+      if (row instanceof HTMLButtonElement) this.live.push(() => { setDisabled(row,Boolean(this.preview) || !source().entities[f]); });
       const reading = el('span','reading');
       if (f === 'last_seen') {
         const relative = el('strong','relative-time'), exact = el('small','exact-time');
         reading.append(relative,exact);
         this.live.push(() => {
           const value = communicationTime(get(this._h,source(),f));
-          relative.textContent = value?.relative ?? '—';
-          exact.textContent = value?.exact ?? '';
+          setText(relative,value?.relative ?? '—');
+          setText(exact,value?.exact ?? '');
         });
       } else {
         if (f === 'linkquality') {
@@ -452,7 +506,7 @@ namespace Rauchmelder {
       const node = button('', () => this.more(source().entities[f]), 'metric');
       const label = f==='humidity' ? 'Luft\u00adfeuchtigkeit' : fields[f];
       node.append(icon(f), el('small', '', label), this.text('strong', '', () => this.value(source(), f)));
-      this.live.push(() => { node.disabled = Boolean(this.preview) || !source().entities[f]; });
+      this.live.push(() => { setDisabled(node,Boolean(this.preview) || !source().entities[f]); });
       return node;
     }
 
@@ -468,7 +522,7 @@ namespace Rauchmelder {
         reading.append(el('small','',label),
           this.text('strong','',() => display(this.airReading(source(),field),field)));
         if (field === 'eco2') reading.append(el('small','estimate','Schätzwert'));
-        this.live.push(() => { reading.disabled = Boolean(this.preview) || !source().entities[field]; });
+        this.live.push(() => { setDisabled(reading,Boolean(this.preview) || !source().entities[field]); });
         readings.append(reading);
       }
       tile.append(readings);
@@ -481,11 +535,11 @@ namespace Rauchmelder {
         tile.append(scale,label);
         this.live.push(() => {
           const rating = this.airRating(source());
-          tile.dataset.airGrade = rating.grade;
-          if (label.textContent !== airGrades[rating.grade]) label.textContent = airGrades[rating.grade];
-          marker.hidden = rating.grade === 'unknown';
-          if (rating.grade !== 'unknown') marker.style.setProperty('--air-position',rating.position * 100 + '%');
-          else marker.style.removeProperty('--air-position');
+          setAttribute(tile,'data-air-grade',rating.grade);
+          setText(label,airGrades[rating.grade]);
+          marker.toggleAttribute('hidden',rating.grade === 'unknown');
+          const position = rating.grade === 'unknown' ? '' : rating.position * 100 + '%';
+          if (marker.style.getPropertyValue('--air-position') !== position) marker.style.setProperty('--air-position',position);
         });
       }
       return tile;
@@ -507,7 +561,7 @@ namespace Rauchmelder {
           ? () => source().entities.alarm ? 'Befehlsentität' : 'Nicht zugeordnet'
           : () => this.value(source(), f);
         row.append(el('span', '', fields[f]), this.text('strong', '', value));
-        if (row instanceof HTMLButtonElement) this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
+        if (row instanceof HTMLButtonElement) this.live.push(() => { setDisabled(row,Boolean(this.preview) || !source().entities[f]); });
         extra.append(row);
       }
       dialog.append(this.text('h3', '', () => source().name), extra);
@@ -571,8 +625,8 @@ namespace Rauchmelder {
             reading.classList.add('tile-aqi');
             if (this.c.air_quality_rating) this.live.push(() => {
               const {grade} = this.airRating(d);
-              reading.dataset.airGrade = grade;
-              reading.title = fields[f] + ' – Luftreinheit: ' + airGrades[grade];
+              setAttribute(reading,'data-air-grade',grade);
+              setAttribute(reading,'title',fields[f] + ' – Luftreinheit: ' + airGrades[grade]);
             });
           }
           foot.append(reading);
@@ -700,7 +754,7 @@ namespace Rauchmelder {
           if ('reason' in decision) reasons.push(decision.reason);
           else available++;
         }
-        control.disabled = !available;
+        setDisabled(control,!available);
         const text = available && reasons.length
           ? available + ' geeignet, ' + reasons.length + ' werden übersprungen'
           : [...new Set(reasons)].map(key => commandReasons[key]).join(' ');
@@ -714,7 +768,7 @@ namespace Rauchmelder {
       control.dataset.action = 'query-siren';
       control.append(icon('refresh'),document.createTextNode('Sirenenstatus abfragen'));
       this.live.push(()=>{
-        control.disabled = Boolean(this.preview || this.busy || !this._h?.user?.is_admin || !targets().length);
+        setDisabled(control,Boolean(this.preview || this.busy || !this._h?.user?.is_admin || !targets().length));
         control.title = this.preview ? 'Im visuellen Test gesperrt' :
           !this._h?.user?.is_admin ? 'MQTT-Abfrage erfordert HA-Administratorrechte' : 'Status einmalig abfragen';
       });
@@ -853,8 +907,8 @@ namespace Rauchmelder {
       const all = button('Alle freigegebenen Melder',() => { this.groupMode = 'all'; this.refresh(true); },'control all-open');
       const singleButton = button('Einzelner Rauchmelder',() => single.showModal(),'control single-open');
       this.live.push(() => {
-        select.setAttribute('aria-pressed',String(this.groupMode === 'selection'));
-        all.setAttribute('aria-pressed',String(this.groupMode === 'all'));
+        setAttribute(select,'aria-pressed',String(this.groupMode === 'selection'));
+        setAttribute(all,'aria-pressed',String(this.groupMode === 'all'));
       });
       const targets = () => this.c.devices.filter(device => device.group_enabled !== false &&
         (this.groupMode === 'all' || this.group.has(device.id)));

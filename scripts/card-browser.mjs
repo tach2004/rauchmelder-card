@@ -465,7 +465,7 @@ async function testRelayUi(page) {
   });
   assert.ok(result.disabledByDefault&&result.noWriteBeforeSave&&result.linked&&result.stale&&result.isolated&&result.hidden);
   assert.match(result.confirm,/Quelle meldet bereits Alarm/);
-  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.1 · Backend 0\.1\.0/);
+  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.2 · Backend 0\.1\.0/);
   assert.match(result.report,/Teilweise fehlgeschlagen/);
 
   await mount(page,1);
@@ -501,7 +501,7 @@ async function testSirenQueryAndReset(page) {
       d.registry_id=c.registry_id;
       d.entities={...c.entities};
       const actions=[];
-      const snapshot={status:'active',api:1,version:'0.1.0',revision:'demo_0',
+      const snapshot={status:'active',api:1,version:'0.1.1',revision:'demo_0',
         config:{enabled:true,rules:[]},active_sources:[],events:[]};
       hass.user={is_admin:true};
       const hCalls=hass.callService;
@@ -1572,6 +1572,37 @@ async function testLifetimeMidnight(page) {
   }
 }
 
+async function testUnrelatedUpdates(page) {
+  await mount(page,4,{controls:true});
+  const result=await page.evaluate(()=>{
+    const {card,hass,config}=window.demo.current;
+    const root=card.shadowRoot, changes=new MutationObserver(()=>{});
+    const device=config.devices[0];
+    const states={...hass.states};
+    const after=()=>card.hass={...hass,states};
+    changes.observe(root,{subtree:true,attributes:true,childList:true});
+    for(let i=0;i<30;i++){
+      states['sensor.demo_unrelated']={state:String(i),attributes:{}};
+      after();
+    }
+    const unrelated=changes.takeRecords().length;
+    states[device.entities.smoke]={...states[device.entities.smoke],state:'on'};
+    after();
+    const smoke=root.querySelector('.summary').dataset.status;
+    states[device.entities.smoke]={...states[device.entities.smoke],state:'off'};
+    const alarmSelector=states[device.entities.alarm];
+    alarmSelector.attributes.options=['stop'];
+    after();
+    const button=root.querySelector('.single-actions [data-action=fire]');
+    const blocked=button.disabled;
+    alarmSelector.attributes.options.push('fire');
+    after();
+    changes.disconnect();
+    return {unrelated,smoke,blocked,enables:!button.disabled,calls:hass.calls.length};
+  });
+  assert.deepEqual(result,{unrelated:0,smoke:'smoke',blocked:true,enables:true,calls:0});
+}
+
 async function testReconnectDoesNotResumeCommands(page) {
   await mount(page,2,{controls:true});
   const result=await page.evaluate(async()=>{
@@ -1656,6 +1687,7 @@ export async function testCard(page) {
   await testStopGroupAndCommunication(page);
   await testPassiveLifecycle(page);
   await testLifetimeMidnight(page);
+  await testUnrelatedUpdates(page);
   await testReconnectDoesNotResumeCommands(page);
   await testNativeAlarmPresentation(page);
 }

@@ -21,6 +21,31 @@ var Rauchmelder;
         temperature: 'Temperatur', heartbeat: 'LED-Heartbeat', pre_alarm: 'Voralarmfunktion', self_test: 'Selbsttest'
     };
     const profileFields = Object.keys(Rauchmelder.fields);
+    const pendingRegistries = new WeakMap();
+    const registryUser = (h) => h.user?.id ? JSON.stringify([h.user.id, h.user.is_admin]) : undefined;
+    function loadEntityRegistry(h, user) {
+        const fetch = async () => {
+            const entries = await h.callWS({ type: 'config/entity_registry/list' });
+            if (Array.isArray(entries)) {
+                return Object.fromEntries(entries.filter(entry => entityId(entry.entity_id)).map(entry => [entry.entity_id, entry]));
+            }
+        };
+        if (!h.connection || !user)
+            return fetch();
+        const connection = h.connection;
+        let pending = pendingRegistries.get(connection);
+        if (!pending)
+            pendingRegistries.set(connection, pending = new Map());
+        const existing = pending.get(user);
+        if (existing)
+            return existing;
+        const request = fetch().finally(() => {
+            if (pending.get(user) === request)
+                pending.delete(user);
+        });
+        pending.set(user, request);
+        return request;
+    }
     class EntityRegistryView {
         connection;
         provider;
@@ -28,6 +53,8 @@ var Rauchmelder;
         display;
         combined;
         request;
+        user;
+        admin;
         sawDisplay = false;
         reset() {
             this.full = undefined;
@@ -37,18 +64,25 @@ var Rauchmelder;
             this.sawDisplay = false;
         }
         update(h, changed) {
-            if (h.connection !== this.connection || (!h.connection && h.callWS !== this.provider) ||
-                h.connected === false || h.connection?.connected === false)
+            const user = registryUser(h);
+            const offline = h.connected === false || h.connection?.connected === false;
+            if (offline && h.connection && user)
+                pendingRegistries.get(h.connection)?.delete(user);
+            if (h.connection !== this.connection || user !== this.user || h.user?.is_admin !== this.admin ||
+                (!h.connection && h.callWS !== this.provider) ||
+                offline)
                 this.reset();
+            this.user = user;
+            this.admin = h.user?.is_admin;
             this.connection = h.connection;
             this.provider = h.callWS;
-            if (!h.callWS || this.request || h.connected === false || h.connection?.connected === false)
+            if (!h.callWS || this.request || offline)
                 return;
             const request = this.request = {};
-            void h.callWS({ type: 'config/entity_registry/list' }).then(entries => {
-                if (this.request !== request || !Array.isArray(entries))
+            void loadEntityRegistry(h, user).then(full => {
+                if (this.request !== request || !full)
                     return;
-                this.full = Object.fromEntries(entries.filter(entry => entityId(entry.entity_id)).map(entry => [entry.entity_id, entry]));
+                this.full = full;
                 this.combined = undefined;
                 changed();
             }).catch(() => {
@@ -58,8 +92,15 @@ var Rauchmelder;
         source(h) {
             if (!h || !this.full)
                 return h;
-            if (h.entities && Object.keys(h.entities).length)
-                this.sawDisplay = true;
+            if (!this.sawDisplay && h.entities) {
+                // Check for the first live entry without allocating an array of the registry keys.
+                for (const id in h.entities) {
+                    if (Object.hasOwn(h.entities, id)) {
+                        this.sawDisplay = true;
+                        break;
+                    }
+                }
+            }
             if (!this.sawDisplay)
                 return { ...h, entities: this.full };
             if (!this.combined || h.entities !== this.display) {
@@ -412,7 +453,7 @@ var Rauchmelder;
         return 'online';
     }
     Rauchmelder.reachability = reachability;
-    function status(h, d, c, now = Date.now()) {
+    function status(h, d, c, now = Date.now(), knownReach, knownLow) {
         const smoke = Rauchmelder.get(h, d, 'smoke'), mode = Rauchmelder.get(h, d, 'siren_state')?.state;
         if (smoke?.state === 'on')
             return 'smoke';
@@ -422,14 +463,14 @@ var Rauchmelder;
             return 'pre';
         if (mode === 'burglar')
             return 'burglar';
-        const connection = reachability(h, d, c, now);
+        const connection = knownReach ?? reachability(h, d, c, now);
         if (connection !== 'online')
             return connection;
         if (smoke?.state !== 'off' || !['clear', 'self_test', 'silenced'].includes(mode || ''))
             return 'unknown';
         if (mode === 'self_test')
             return 'test';
-        if (lowBattery(h, d, c))
+        if (knownLow ?? lowBattery(h, d, c))
             return 'battery';
         if (d.entities.battery && batteryLevel(Rauchmelder.get(h, d, 'battery')) === undefined)
             return 'unknown';
@@ -473,23 +514,30 @@ var Rauchmelder;
             identityKeys(h, deviceSource(device)).some(key => keys.includes(key)));
     }
     Rauchmelder.alreadyAssigned = alreadyAssigned;
-    function summary(h, c, now = Date.now(), preview) {
-        const statuses = new Map(c.devices.map(d => [d.id, preview ? preview.get(d.id) ?? 'unknown' : status(h, d, c, now)]));
-        const states = [...statuses.values()];
+    function devicePresentation(h, d, c, now, preview) {
+        if (preview) {
+            const state = preview.get(d.id) ?? 'unknown';
+            return { state, reach: state === 'offline' || state === 'unknown' ? state : 'online', low: state === 'battery' };
+        }
+        const reach = reachability(h, d, c, now), low = lowBattery(h, d, c);
+        return { state: status(h, d, c, now, reach, low), reach, low };
+    }
+    Rauchmelder.devicePresentation = devicePresentation;
+    function summary(h, c, now = Date.now(), preview, views = new Map(c.devices.map(d => [d.id, devicePresentation(h, d, c, now, preview)]))) {
+        const states = c.devices.map(d => views.get(d.id).state);
         const groups = deviceGroups(h, c.devices);
-        const online = groups.filter(group => group.some(d => preview
-            ? !['unknown', 'offline'].includes(statuses.get(d.id))
-            : reachability(h, d, c, now) === 'online')).length;
+        const online = groups.filter(group => group.some(d => views.get(d.id).reach === 'online')).length;
         return {
             states, total: groups.length, duplicates: c.devices.length - groups.length,
             worst: states.reduce((a, b) => Rauchmelder.info[b].rank > Rauchmelder.info[a].rank ? b : a, states.length ? 'ok' : 'unknown'),
-            normal: groups.filter(group => group.every(d => statuses.get(d.id) === 'ok')).length,
-            alarms: groups.filter(group => group.some(d => Rauchmelder.alarmStatus(statuses.get(d.id)))).length,
+            normal: groups.filter(group => group.every(d => views.get(d.id).state === 'ok')).length,
+            alarms: groups.filter(group => group.some(d => Rauchmelder.alarmStatus(views.get(d.id).state))).length,
             online,
-            offline: groups.filter(group => group.every(d => ['offline', 'unknown'].includes(statuses.get(d.id)) ||
-                (!preview && reachability(h, d, c, now) !== 'online'))).length,
-            batteries: groups.filter(group => group.some(d => preview
-                ? statuses.get(d.id) === 'battery' : lowBattery(h, d, c))).length
+            offline: groups.filter(group => group.every(d => {
+                const { state, reach } = views.get(d.id);
+                return state === 'offline' || state === 'unknown' || reach !== 'online';
+            })).length,
+            batteries: groups.filter(group => group.some(d => views.get(d.id).low)).length
         };
     }
     Rauchmelder.summary = summary;
@@ -629,11 +677,30 @@ var Rauchmelder;
         const options = attributes?.options;
         return field === 'alarm' && Array.isArray(options) && ['stop', 'pre_alarm', 'fire', 'burglar'].every(v => options.includes(v));
     }
-    function members(h, choice) {
+    function stateEntitiesByDevice(h) {
+        if (!h?.entities || !Object.keys(h.entities).length)
+            return;
+        const groups = new Map();
+        for (const id of Object.keys(h.states)) {
+            const owner = h.entities[id]?.device_id;
+            if (!owner)
+                continue;
+            const group = groups.get(owner);
+            if (group)
+                group.push(id);
+            else
+                groups.set(owner, [id]);
+        }
+        return groups;
+    }
+    Rauchmelder.stateEntitiesByDevice = stateEntitiesByDevice;
+    function members(h, choice, groups) {
         const smokeDevice = h.entities?.[choice.smoke || '']?.device_id;
         if (smokeDevice && choice.deviceId && smokeDevice !== choice.deviceId)
             return [];
         const device = choice.deviceId || smokeDevice;
+        if (device && groups)
+            return groups.get(device) ?? [];
         if (device && h.entities && Object.keys(h.entities).length) {
             return Object.keys(h.states).filter(id => h.entities?.[id]?.device_id === device);
         }
@@ -683,11 +750,11 @@ var Rauchmelder;
         return ids.filter(id => entityId(id, Rauchmelder.domain(field))).sort((a, b) => Number(matchesField(h, b, field)) - Number(matchesField(h, a, field)) || a.localeCompare(b, 'de'));
     }
     Rauchmelder.fieldCandidates = fieldCandidates;
-    function discover(h, choice) {
+    function discover(h, choice, groups) {
         const entities = {};
         const ambiguous = [];
         if (h) {
-            const ids = members(h, choice);
+            const ids = members(h, choice, groups);
             for (const field of profileFields) {
                 if (field === 'smoke' && entityId(choice.smoke, 'binary_sensor') && ids.includes(choice.smoke)) {
                     entities.smoke = choice.smoke;
@@ -1275,7 +1342,7 @@ var Rauchmelder;
 "use strict";
 var Rauchmelder;
 (function (Rauchmelder) {
-    Rauchmelder.relayVersion = '0.1.1';
+    Rauchmelder.relayVersion = '0.1.2';
     const protocol = 1;
     const endpoint = 'rauchmelder_backend/';
     Rauchmelder.relayKinds = {
@@ -1319,12 +1386,16 @@ var Rauchmelder;
             const connection = hass?.connection;
             if (!retry && connection && connection === this.connection && hass?.connected !== false && connection.connected !== false)
                 return;
-            this.disconnect();
             if (!connection?.subscribeMessage || hass?.connected === false || connection.connected === false) {
-                this.state = connection?.connected === false || hass?.connected === false ? 'unavailable' : 'not_installed';
-                this.changed();
+                const state = connection?.connected === false || hass?.connected === false ? 'unavailable' : 'not_installed';
+                if (retry || this.connection || this.state !== state) {
+                    this.disconnect();
+                    this.state = state;
+                    this.changed();
+                }
                 return;
             }
+            this.disconnect();
             this.connection = connection;
             if (hass?.user?.is_admin === false) {
                 this.state = 'unauthorized';
@@ -1924,9 +1995,9 @@ var Rauchmelder;
             const friendly = this.ha?.states[id]?.attributes.friendly_name;
             return { key: id, name: typeof friendly === 'string' ? friendly : id };
         }
-        scope(device) {
+        scope(device, h = this.source) {
             const smoke = device.entities.smoke;
-            return { smoke, deviceId: device.registry_id || this.source?.entities?.[smoke || '']?.device_id || undefined };
+            return { smoke, deviceId: device.registry_id || h?.entities?.[smoke || '']?.device_id || undefined };
         }
         mergeDetected(device, result) {
             device.entities = { ...result, ...device.entities };
@@ -1971,10 +2042,10 @@ var Rauchmelder;
             const field = this.root.querySelector('[data-device-id="' + id + '"] [data-picker=device]');
             field?.focus();
         }
-        deviceForm(device, index, h) {
+        deviceForm(device, index, h, groups) {
             const node = Rauchmelder.el('fieldset', 'section-body device');
             node.dataset.deviceId = device.id;
-            const scope = this.scope(device);
+            const scope = this.scope(device, h);
             const currentKey = scope.deviceId || scope.smoke || '';
             const reportedName = scope.deviceId && h?.devices?.[scope.deviceId];
             const currentName = reportedName && (reportedName.name_by_user || reportedName.name);
@@ -2033,7 +2104,7 @@ var Rauchmelder;
                 node.append(Rauchmelder.el('p', 'hint', 'Doppelte Zuordnung. Wähle für diesen Eintrag einen anderen Melder oder entferne den Eintrag.'));
             }
             const assigned = Object.keys(device.entities).length;
-            const detected = Rauchmelder.discover(h, scope);
+            const detected = Rauchmelder.discover(h, scope, groups);
             const actions = Rauchmelder.el('div', 'tools');
             const move = (offset) => {
                 const devices = this.c.devices;
@@ -2521,7 +2592,8 @@ var Rauchmelder;
             const focusIndex = active ? Array.from(this.root.querySelectorAll(focusControls)).indexOf(active) : -1;
             const form = Rauchmelder.el('div', 'form');
             const h = this.source;
-            const devices = this.section('devices', 'Rauchmelder', this.action('add-device', 'Rauchmelder hinzufügen', () => this.addDevice()), ...this.c.devices.map((device, index) => this.deviceForm(device, index, h)));
+            const groups = this.c.devices.length > 1 ? Rauchmelder.stateEntitiesByDevice(h) : undefined;
+            const devices = this.section('devices', 'Rauchmelder', this.action('add-device', 'Rauchmelder hinzufügen', () => this.addDevice()), ...this.c.devices.map((device, index) => this.deviceForm(device, index, h, groups)));
             const general = this.section('general', 'Allgemein', this.field('Titel', 'title', this.c.title, v => { this.c.title = v; this.save(); }), this.check('Statusanimationen anzeigen', 'animations', this.c.animations, v => { this.c.animations = v; this.save(); }), this.check('Luftqualitätsbewertung', 'air_quality_rating', this.c.air_quality_rating, v => {
                 this.c.air_quality_rating = v;
                 this.save();
@@ -2567,6 +2639,18 @@ var Rauchmelder;
 (function (Rauchmelder) {
     const demoAirIndex = { good: 25, medium: 75, poor: 240 };
     const rowIcons = { linkquality: 'signal', last_seen: 'clock' };
+    const setText = (node, value) => {
+        if (node.textContent !== value)
+            node.textContent = value;
+    };
+    const setAttribute = (node, name, value) => {
+        if (node.getAttribute(name) !== value)
+            node.setAttribute(name, value);
+    };
+    const setDisabled = (node, value) => {
+        if (node.disabled !== value)
+            node.disabled = value;
+    };
     const actionText = {
         pre_alarm: 'Voralarm auslösen', fire: 'Feueralarmsirene testen', burglar: 'Einbruchalarm auslösen',
         self_test: 'Selbsttest starten', stop: 'Sirene stoppen'
@@ -2606,7 +2690,8 @@ var Rauchmelder;
         timer;
         busy = false;
         message = '';
-        fingerprint = '';
+        inputs = [];
+        presentation;
         ids = [];
         totals = Rauchmelder.summary(undefined, this.c);
         static getConfigElement() { return document.createElement('rauchmelder-card-editor'); }
@@ -2641,6 +2726,8 @@ var Rauchmelder;
             };
             this.previewBattery = battery === undefined ? undefined : { state: String(battery), attributes: { unit_of_measurement: '%' } };
             if (!wasPreview || hadPanel !== Boolean(this.previewPanel)) {
+                clearInterval(this.timer);
+                this.timer = undefined;
                 this._h = undefined;
                 this.relay.disconnect();
                 this.registry.reset();
@@ -2725,33 +2812,82 @@ var Rauchmelder;
             this.registry.reset();
             this.relay.disconnect();
             this.requests.clear();
+            this.inputs.length = 0;
         }
-        refresh(force = false) {
-            const hass = this.source;
-            const entities = this.ids.map(id => {
+        displayInputsChanged(hass) {
+            // Copy only the values used by the view, including the contents of Select options.
+            // A new top-level HA snapshot usually changes entities unrelated to this card.
+            let index = 0;
+            let changed = false;
+            const read = (value) => {
+                if (!Object.is(this.inputs[index], value)) {
+                    this.inputs[index] = value;
+                    changed = true;
+                }
+                index++;
+            };
+            read(hass?.connected);
+            read(hass?.connection);
+            read(hass?.connection?.connected);
+            read(hass?.user?.is_admin);
+            for (const id of this.ids) {
                 const state = hass?.states[id];
                 const entry = hass?.entities?.[id];
                 const attributes = state?.attributes;
-                return [state?.state, state?.last_updated, state?.last_reported, state?.last_changed, attributes?.unit_of_measurement,
-                    attributes?.options, attributes?.device_class, attributes?.supported_features, entry?.device_id, entry?.device_class,
-                    entry?.original_device_class, entry?.translation_key, entry?.original_name, entry?.unique_id];
-            });
-            const eco2Profiles = this.c.air_quality_rating ? this.c.devices.map(d => Rauchmelder.isTwinguardEco2(hass, d)) : [];
-            const fingerprint = JSON.stringify([hass?.connected, hass?.connection?.connected, entities, eco2Profiles]);
-            if (!force && fingerprint === this.fingerprint)
+                read(state?.state);
+                read(state?.last_updated);
+                read(state?.last_reported);
+                read(state?.last_changed);
+                read(attributes?.unit_of_measurement);
+                read(attributes?.device_class);
+                read(attributes?.supported_features);
+                const options = attributes?.options;
+                read(Array.isArray(options) ? options.length : undefined);
+                if (Array.isArray(options))
+                    for (const option of options)
+                        read(option);
+                read(entry?.device_id);
+                read(entry?.device_class);
+                read(entry?.original_device_class);
+                read(entry?.translation_key);
+                read(entry?.original_name);
+                read(entry?.unique_id);
+                read(entry?.platform);
+                read(entry?.disabled_by);
+            }
+            if (this.c.air_quality_rating)
+                for (const device of this.c.devices) {
+                    const owner = hass?.entities?.[device.entities.eco2 || '']?.device_id;
+                    const profile = owner ? hass?.devices?.[owner] : undefined;
+                    read(profile?.model_id);
+                    read(profile?.model);
+                    read(profile?.manufacturer);
+                }
+            if (this.inputs.length !== index) {
+                this.inputs.length = index;
+                changed = true;
+            }
+            return changed;
+        }
+        refresh(force = false) {
+            const hass = this.source;
+            if (!this.displayInputsChanged(hass) && !force)
                 return;
-            this.fingerprint = fingerprint;
-            this.totals = Rauchmelder.summary(hass, this.c, Date.now(), this.preview);
-            for (const update of this.live)
-                update();
+            const now = Date.now();
+            const devices = new Map(this.c.devices.map(device => [device.id, Rauchmelder.devicePresentation(hass, device, this.c, now, this.preview)]));
+            this.presentation = { devices, air: new Map() };
+            try {
+                this.totals = Rauchmelder.summary(hass, this.c, now, this.preview, devices);
+                for (const update of this.live)
+                    update();
+            }
+            finally {
+                this.presentation = undefined;
+            }
         }
         text(tag, cls, read) {
             const node = Rauchmelder.el(tag, cls);
-            this.live.push(() => {
-                const value = read();
-                if (node.textContent !== value)
-                    node.textContent = value;
-            });
+            this.live.push(() => setText(node, read()));
             return node;
         }
         value(d, f) {
@@ -2762,14 +2898,18 @@ var Rauchmelder;
             return this.preview ? this.previewAir?.[field] : Rauchmelder.get(this._h, d, field);
         }
         airRating(d) {
-            return Rauchmelder.assessAirPurity(this.airReading(d, 'aqi'), this.airReading(d, 'eco2'), Rauchmelder.isTwinguardEco2(this.source, d));
+            const cache = this.presentation?.air;
+            const result = cache?.get(d.id) ?? Rauchmelder.assessAirPurity(this.airReading(d, 'aqi'), this.airReading(d, 'eco2'), Rauchmelder.isTwinguardEco2(this.source, d));
+            cache?.set(d.id, result);
+            return result;
         }
-        state(d) { return this.preview ? this.preview.get(d.id) ?? 'unknown' : Rauchmelder.status(this.source, d, this.c); }
+        state(d) {
+            return this.presentation?.devices.get(d.id)?.state ??
+                (this.preview ? this.preview.get(d.id) ?? 'unknown' : Rauchmelder.status(this.source, d, this.c));
+        }
         reachable(d) {
-            const state = this.state(d);
-            if (this.preview)
-                return state === 'offline' || state === 'unknown' ? state : 'online';
-            return Rauchmelder.reachability(this.source, d, this.c);
+            return this.presentation?.devices.get(d.id)?.reach ??
+                Rauchmelder.devicePresentation(this.source, d, this.c, Date.now(), this.preview).reach;
         }
         more(id) { if (!this.preview)
             Rauchmelder.more(this, id); }
@@ -2798,9 +2938,9 @@ var Rauchmelder;
             this.live.push(() => {
                 const { status, label } = this.sirenReport(source());
                 Rauchmelder.colored(row, status);
-                reading.textContent = label + (this.preview ? ' (simuliert)' : '');
+                setText(reading, label + (this.preview ? ' (simuliert)' : ''));
                 if (row instanceof HTMLButtonElement)
-                    row.disabled = Boolean(this.preview) || !source().entities.siren_state;
+                    setDisabled(row, Boolean(this.preview) || !source().entities.siren_state);
             });
             return row;
         }
@@ -2897,8 +3037,8 @@ var Rauchmelder;
             this.live.push(() => {
                 const st = this.state(d);
                 Rauchmelder.colored(node, st);
-                node.setAttribute('aria-pressed', String(this.selected === d));
-                node.setAttribute('aria-label', [node.dataset.label || d.name, this.preview ? Rauchmelder.previewLabel(st) : Rauchmelder.info[st].label].join(', '));
+                setAttribute(node, 'aria-pressed', String(this.selected === d));
+                setAttribute(node, 'aria-label', [node.dataset.label || d.name, this.preview ? Rauchmelder.previewLabel(st) : Rauchmelder.info[st].label].join(', '));
             });
         }
         house() {
@@ -2945,7 +3085,7 @@ var Rauchmelder;
         connection(source) {
             const labels = { online: 'Erreichbar', offline: 'Offline', unknown: 'Erreichbarkeit unbekannt' };
             const tag = this.text('span', 'reach', () => labels[this.reachable(source())]);
-            this.live.push(() => { tag.dataset.reach = this.reachable(source()); });
+            this.live.push(() => { setAttribute(tag, 'data-reach', this.reachable(source())); });
             return tag;
         }
         batteryRow(source, clickable) {
@@ -2962,14 +3102,16 @@ var Rauchmelder;
             this.live.push(() => {
                 const device = source();
                 const { level, grade, text } = Rauchmelder.batteryDisplay(this.preview ? this.previewBattery : Rauchmelder.get(this._h, device, 'battery'));
-                fill.style.width = (level ?? 0) + '%';
+                const width = (level ?? 0) + '%';
+                if (fill.style.width !== width)
+                    fill.style.width = width;
                 fill.toggleAttribute('hidden', level === undefined);
-                row.dataset.batteryGrade = grade;
-                value.textContent = text;
+                setAttribute(row, 'data-battery-grade', grade);
+                setText(value, text);
                 row.classList.toggle('low', grade === 'critical' ||
-                    (this.preview ? this.state(device) === 'battery' : Rauchmelder.lowBattery(this._h, device, this.c)));
+                    (this.presentation?.devices.get(device.id)?.low ?? Rauchmelder.lowBattery(this._h, device, this.c)));
                 if (row instanceof HTMLButtonElement)
-                    row.disabled = Boolean(this.preview) || !device.entities.battery;
+                    setDisabled(row, Boolean(this.preview) || !device.entities.battery);
             });
             return row;
         }
@@ -2983,25 +3125,25 @@ var Rauchmelder;
             row.append(Rauchmelder.icon('calendar'), Rauchmelder.el('span', 'row-label', 'Ablaufdatum'), reading);
             this.live.push(() => {
                 const { grade, text } = this.preview ? Rauchmelder.previewLifetime(this.previewLifetimeGrade) : Rauchmelder.lifetimeDisplay(source());
-                row.dataset.lifetimeGrade = grade;
-                value.textContent = text;
-                value.title = Rauchmelder.lifetimeLabels[grade];
-                value.setAttribute('aria-label', text + ' · ' + Rauchmelder.lifetimeLabels[grade]);
+                setAttribute(row, 'data-lifetime-grade', grade);
+                setText(value, text);
+                setAttribute(value, 'title', Rauchmelder.lifetimeLabels[grade]);
+                setAttribute(value, 'aria-label', text + ' · ' + Rauchmelder.lifetimeLabels[grade]);
             });
             return row;
         }
         row(source, f, clickable) {
             const row = clickable ? Rauchmelder.button('', () => this.more(source().entities[f]), 'row datum') : Rauchmelder.el('span', 'row');
             if (row instanceof HTMLButtonElement)
-                this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
+                this.live.push(() => { setDisabled(row, Boolean(this.preview) || !source().entities[f]); });
             const reading = Rauchmelder.el('span', 'reading');
             if (f === 'last_seen') {
                 const relative = Rauchmelder.el('strong', 'relative-time'), exact = Rauchmelder.el('small', 'exact-time');
                 reading.append(relative, exact);
                 this.live.push(() => {
                     const value = Rauchmelder.communicationTime(Rauchmelder.get(this._h, source(), f));
-                    relative.textContent = value?.relative ?? '—';
-                    exact.textContent = value?.exact ?? '';
+                    setText(relative, value?.relative ?? '—');
+                    setText(exact, value?.exact ?? '');
                 });
             }
             else {
@@ -3027,7 +3169,7 @@ var Rauchmelder;
             const node = Rauchmelder.button('', () => this.more(source().entities[f]), 'metric');
             const label = f === 'humidity' ? 'Luft\u00adfeuchtigkeit' : Rauchmelder.fields[f];
             node.append(Rauchmelder.icon(f), Rauchmelder.el('small', '', label), this.text('strong', '', () => this.value(source(), f)));
-            this.live.push(() => { node.disabled = Boolean(this.preview) || !source().entities[f]; });
+            this.live.push(() => { setDisabled(node, Boolean(this.preview) || !source().entities[f]); });
             return node;
         }
         airPurity(source) {
@@ -3042,7 +3184,7 @@ var Rauchmelder;
                 reading.append(Rauchmelder.el('small', '', label), this.text('strong', '', () => Rauchmelder.display(this.airReading(source(), field), field)));
                 if (field === 'eco2')
                     reading.append(Rauchmelder.el('small', 'estimate', 'Schätzwert'));
-                this.live.push(() => { reading.disabled = Boolean(this.preview) || !source().entities[field]; });
+                this.live.push(() => { setDisabled(reading, Boolean(this.preview) || !source().entities[field]); });
                 readings.append(reading);
             }
             tile.append(readings);
@@ -3055,14 +3197,12 @@ var Rauchmelder;
                 tile.append(scale, label);
                 this.live.push(() => {
                     const rating = this.airRating(source());
-                    tile.dataset.airGrade = rating.grade;
-                    if (label.textContent !== Rauchmelder.airGrades[rating.grade])
-                        label.textContent = Rauchmelder.airGrades[rating.grade];
-                    marker.hidden = rating.grade === 'unknown';
-                    if (rating.grade !== 'unknown')
-                        marker.style.setProperty('--air-position', rating.position * 100 + '%');
-                    else
-                        marker.style.removeProperty('--air-position');
+                    setAttribute(tile, 'data-air-grade', rating.grade);
+                    setText(label, Rauchmelder.airGrades[rating.grade]);
+                    marker.toggleAttribute('hidden', rating.grade === 'unknown');
+                    const position = rating.grade === 'unknown' ? '' : rating.position * 100 + '%';
+                    if (marker.style.getPropertyValue('--air-position') !== position)
+                        marker.style.setProperty('--air-position', position);
                 });
             }
             return tile;
@@ -3084,7 +3224,7 @@ var Rauchmelder;
                     : () => this.value(source(), f);
                 row.append(Rauchmelder.el('span', '', Rauchmelder.fields[f]), this.text('strong', '', value));
                 if (row instanceof HTMLButtonElement)
-                    this.live.push(() => { row.disabled = Boolean(this.preview) || !source().entities[f]; });
+                    this.live.push(() => { setDisabled(row, Boolean(this.preview) || !source().entities[f]); });
                 extra.append(row);
             }
             dialog.append(this.text('h3', '', () => source().name), extra);
@@ -3144,8 +3284,8 @@ var Rauchmelder;
                         if (this.c.air_quality_rating)
                             this.live.push(() => {
                                 const { grade } = this.airRating(d);
-                                reading.dataset.airGrade = grade;
-                                reading.title = Rauchmelder.fields[f] + ' – Luftreinheit: ' + Rauchmelder.airGrades[grade];
+                                setAttribute(reading, 'data-air-grade', grade);
+                                setAttribute(reading, 'title', Rauchmelder.fields[f] + ' – Luftreinheit: ' + Rauchmelder.airGrades[grade]);
                             });
                     }
                     foot.append(reading);
@@ -3288,7 +3428,7 @@ var Rauchmelder;
                         else
                             available++;
                     }
-                control.disabled = !available;
+                setDisabled(control, !available);
                 const text = available && reasons.length
                     ? available + ' geeignet, ' + reasons.length + ' werden übersprungen'
                     : [...new Set(reasons)].map(key => Rauchmelder.commandReasons[key]).join(' ');
@@ -3303,7 +3443,7 @@ var Rauchmelder;
             control.dataset.action = 'query-siren';
             control.append(Rauchmelder.icon('refresh'), document.createTextNode('Sirenenstatus abfragen'));
             this.live.push(() => {
-                control.disabled = Boolean(this.preview || this.busy || !this._h?.user?.is_admin || !targets().length);
+                setDisabled(control, Boolean(this.preview || this.busy || !this._h?.user?.is_admin || !targets().length));
                 control.title = this.preview ? 'Im visuellen Test gesperrt' :
                     !this._h?.user?.is_admin ? 'MQTT-Abfrage erfordert HA-Administratorrechte' : 'Status einmalig abfragen';
             });
@@ -3457,8 +3597,8 @@ var Rauchmelder;
             const all = Rauchmelder.button('Alle freigegebenen Melder', () => { this.groupMode = 'all'; this.refresh(true); }, 'control all-open');
             const singleButton = Rauchmelder.button('Einzelner Rauchmelder', () => single.showModal(), 'control single-open');
             this.live.push(() => {
-                select.setAttribute('aria-pressed', String(this.groupMode === 'selection'));
-                all.setAttribute('aria-pressed', String(this.groupMode === 'all'));
+                setAttribute(select, 'aria-pressed', String(this.groupMode === 'selection'));
+                setAttribute(all, 'aria-pressed', String(this.groupMode === 'all'));
             });
             const targets = () => this.c.devices.filter(device => device.group_enabled !== false &&
                 (this.groupMode === 'all' || this.group.has(device.id)));
