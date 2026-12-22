@@ -21,9 +21,22 @@ Für die manuelle Karteninstallation kopiere `dist/rauchmelder-card.js` aus dem 
 Das Backend für die automatische Vernetzung wird manuell installiert. In Home Assistant 2026.11.3 ist dieses Repository im Marketplace als Dashboard registriert.
 
 1. Lade das **Quellarchiv derselben Release-Version** herunter und entpacke es.
-2. Kopiere daraus `custom_components/rauchmelder_backend/` vollständig nach `/config/custom_components/rauchmelder_backend/`, etwa über Samba oder Studio Code Server. `manifest.json` liegt unmittelbar in diesem Verzeichnis.
-3. Starte Home Assistant neu. Öffne **Einstellungen → Geräte & Dienste → Integration hinzufügen** und wähle **Rauchmelder Backend**.
-4. Öffne als Administrator den Karteneditor und richte unter **Automatische Alarmvernetzung** die gewünschten Quellen und Ziele ein. Vernetzung und neue Regeln starten deaktiviert. Speichere die Einstellungen ausdrücklich.
+2. Kopiere daraus den vollständigen Ordner `custom_components/rauchmelder_backend/` nach `/config/custom_components/rauchmelder_backend/`, beispielsweise über Samba oder Studio Code Server. Die Datei `manifest.json` muss sich direkt in diesem Verzeichnis befinden.
+3. Starte Home Assistant neu. Öffne anschließend **Einstellungen → Geräte & Dienste → Integration hinzufügen** und wähle **Rauchmelder Backend**.
+4. Öffne als Administrator den Karteneditor und richte unter **Automatische Alarmvernetzung** die gewünschten Quellen und Ziele ein. Die Vernetzung und alle neuen Regeln sind zunächst deaktiviert. Aktiviere die gewünschten Regeln und speichere die Einstellungen ausdrücklich.
+5. **Verfügbare Alarmereignisse**
+
+   Für die automatische Weiterleitung stehen fünf Ereignisarten zur Verfügung. Die Tabelle zeigt, welche Zustandsänderung am Quellgerät die Weiterleitung auslöst und welcher Alarmbefehl anschließend an die Zielmelder übermittelt wird.
+
+   | Alarmereignis | Auslöser am Quellgerät | Befehl an die Zielmelder |
+   | --- | --- | --- |
+   | Rauch erkannt | Rauchentität wechselt von `off` auf `on` | `fire` |
+   | Feueralarmsirene gemeldet | Sirenenstatus wechselt auf `fire` | `fire` |
+   | Voralarm gemeldet | Sirenenstatus wechselt auf `pre_alarm` | `pre_alarm` |
+   | Einbruchalarm gemeldet | Sirenenstatus wechselt auf `burglar` | `burglar` |
+   | Alarmanlage ausgelöst | Home-Assistant-Alarmanlage wechselt auf `triggered` | `burglar` |
+
+   **Hinweise:** Sirenenbasierte Ereignisse müssen in der jeweiligen Regel ausdrücklich freigegeben werden. Sie werden nur bei einem neu gemeldeten Alarmzustand aus einem niedrigeren bekannten Sirenenzustand berücksichtigt. Für die Weiterleitung eines Rauchalarms ist diese zusätzliche Freigabe nicht erforderlich. Ein ausgelöster Alarm der Home-Assistant-Alarmanlage wird als Einbruchalarm an die Zielmelder weitergegeben.
 
 **3. Aktualisierung und Deinstallation**
 
