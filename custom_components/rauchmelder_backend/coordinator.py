@@ -263,12 +263,22 @@ class Forwarding:
                 "armed_custom_bypass", "arming", "pending"
             }:
                 continue
+            if isinstance(rule["source"], dict):
+                source = rule["source"]
+                if self.source_is_slave(source["device"]):
+                    continue
             if kind in SIREN_EVENTS:
                 self.reservations.reconcile()
                 source = rule["source"]
-                if (not rule["allow_siren"] or source["device"] in self.reservations.records or self.reservations.uncertain or
-                    TONES.get(old.state, 99) >= TONES[tone] or
-                    not self.hass.states.is_state(source["smoke"], "off")):
+                smoke_rule = any(
+                    candidate["enabled"] and candidate["event"] == "smoke" and
+                    candidate["source"]["device"] == source["device"]
+                    for candidate in self.config["rules"]
+                    if isinstance(candidate["source"], dict)
+                )
+                if (not rule["allow_siren"] or source["device"] in self.reservations.records or
+                    self.reservations.uncertain or TONES.get(old.state, 99) >= TONES[tone] or
+                    smoke_rule and self.hass.states.is_state(source["smoke"], "on")):
                     continue
             record = {"id": uuid4().hex, "source": new.entity_id, "event": kind,
                       "time": new.last_changed.isoformat(), "tone": tone,
@@ -279,6 +289,13 @@ class Forwarding:
         if self.pending and not self.flush_handle:
             self.flush_handle = self.hass.loop.call_later(0.06, self.flush)
         self.publish()
+
+    def source_is_slave(self, owner):
+        """Keep automatically addressed devices in the slave role for the full episode."""
+        record = self.reservations.records.get(owner)
+        return self.reservations.uncertain or bool(
+            record and record[2] in {"automatic", "failed", "legacy", "reset", "stopping"}
+        )
 
     def enqueue(self, owner, job):
         previous = self.pending.get(owner)
@@ -319,11 +336,20 @@ class Forwarding:
             source_entity(rule), EVENTS[rule["event"]][1]
         ):
             return "source_changed"
+        if isinstance(rule["source"], dict) and self.source_is_slave(rule["source"]["device"]):
+            return "echo"
         if rule["event"] in SIREN_EVENTS:
-            if rule["source"]["device"] in self.reservations.records or self.reservations.uncertain:
+            source = rule["source"]
+            if source["device"] in self.reservations.records or self.reservations.uncertain:
                 return "echo"
-            if not self.hass.states.is_state(rule["source"]["smoke"], "off"):
-                return "source_changed"
+            smoke_rule = any(
+                candidate["enabled"] and candidate["event"] == "smoke" and
+                candidate["source"]["device"] == source["device"]
+                for candidate in self.config["rules"]
+                if isinstance(candidate["source"], dict)
+            )
+            if smoke_rule and self.hass.states.is_state(source["smoke"], "on"):
+                return "smoke_priority"
         if not registry_device(self.hass, target):
             return "registry"
         smoke, siren, select_state = (self.hass.states.get(target[key]) for key in ("smoke", "siren", "alarm"))
