@@ -1,7 +1,7 @@
 """Shared protocol and limits."""
 
 DOMAIN = "rauchmelder_backend"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 API = 1
 RULE_LIMIT = 256
 JOURNAL_LIMIT = 4096
