@@ -265,7 +265,7 @@ class Forwarding:
                 continue
             if isinstance(rule["source"], dict):
                 source = rule["source"]
-                if self.source_is_slave(source["device"]):
+                if self.source_is_echo_blocked(source["device"]):
                     continue
             if kind in SIREN_EVENTS:
                 self.reservations.reconcile()
@@ -290,8 +290,8 @@ class Forwarding:
             self.flush_handle = self.hass.loop.call_later(0.06, self.flush)
         self.publish()
 
-    def source_is_slave(self, owner):
-        """Keep automatically addressed devices in the slave role for the full episode."""
+    def source_is_echo_blocked(self, owner):
+        """Block a device from relaying while its automatic echo reservation is active."""
         record = self.reservations.records.get(owner)
         return self.reservations.uncertain or bool(
             record and record[2] in {"automatic", "failed", "legacy", "reset", "stopping"}
@@ -336,7 +336,7 @@ class Forwarding:
             source_entity(rule), EVENTS[rule["event"]][1]
         ):
             return "source_changed"
-        if isinstance(rule["source"], dict) and self.source_is_slave(rule["source"]["device"]):
+        if isinstance(rule["source"], dict) and self.source_is_echo_blocked(rule["source"]["device"]):
             return "echo"
         if rule["event"] in SIREN_EVENTS:
             source = rule["source"]
