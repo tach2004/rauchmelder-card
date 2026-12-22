@@ -1,6 +1,7 @@
 """Isolated Home Assistant 2026.11.3 regression tests. No network or physical devices."""
 import asyncio
 import ast
+import json
 from copy import deepcopy
 from os import getenv
 from pathlib import Path
@@ -58,6 +59,8 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         with ZipFile(archive) as packed:
             self.assertIn(f"{DOMAIN}/manifest.json", packed.namelist())
             self.assertEqual(len(packed.namelist()), 13)
+            manifest = json.loads(packed.read(f"{DOMAIN}/manifest.json"))
+            self.assertEqual(manifest["version"], "0.2.0")
             packed.extractall(root / "custom_components")
         self.hass = hass = HomeAssistant(str(root))
         hass.config_entries = config_entries.ConfigEntries(hass, {})
@@ -210,13 +213,13 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls), 3)
         self.report(1, "smoke", "on")
         await self.settle()
-        self.assertEqual(len(self.calls), 3)  # Ein automatisch adressierter Slave bleibt Slave.
+        self.assertEqual(len(self.calls), 3)  # Ein automatisch adressierter Melder bleibt gegen Rückkopplung gesperrt.
         self.hass.states.async_set(self.panel, "armed_away")
         await self.settle()
-        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.calls), 3)  # Scharfschalten ist noch kein Alarmereignis.
         self.hass.states.async_set(self.panel, "triggered")
         await self.settle()
-        self.assertEqual(len(self.calls), 4)  # Rauch hat Vorrang am Ziel.
+        self.assertEqual(len(self.calls), 3)  # Rauch am Ziel blockiert auch den Panel-Befehl.
         self.report(0, "smoke", "off")
         self.report(0, "siren", "clear")
         self.hass.states.async_set(self.panel, "armed_night")
@@ -242,7 +245,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.report(1, "siren", "fire")
         self.report(1, "smoke", "on")
         await self.settle()
-        self.assertEqual(len(self.calls), 4)  # Weder Sireneneskalation noch eigener Rauch macht den Slave zum Master.
+        self.assertEqual(len(self.calls), 4)  # Eigene Sireneneskalation und Rauchmeldung werden nicht zurückgeleitet.
 
     async def test_configured_smoke_rule_takes_precedence_over_siren_pre_alarm(self):
         await self.save(self.rule("smoke", 0, 1, 2), self.rule("pre_alarm", 0, 1, 2),
