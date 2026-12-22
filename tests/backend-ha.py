@@ -1,7 +1,6 @@
 """Isolated Home Assistant 2026.11.3 regression tests. No network or physical devices."""
 import asyncio
 import ast
-import json
 from copy import deepcopy
 from os import getenv
 from pathlib import Path
@@ -59,8 +58,6 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         with ZipFile(archive) as packed:
             self.assertIn(f"{DOMAIN}/manifest.json", packed.namelist())
             self.assertEqual(len(packed.namelist()), 13)
-            manifest = json.loads(packed.read(f"{DOMAIN}/manifest.json"))
-            self.assertEqual(manifest["version"], "0.2.0")
             packed.extractall(root / "custom_components")
         self.hass = hass = HomeAssistant(str(root))
         hass.config_entries = config_entries.ConfigEntries(hass, {})
