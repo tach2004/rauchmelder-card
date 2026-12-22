@@ -210,19 +210,49 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls), 3)
         self.report(1, "smoke", "on")
         await self.settle()
-        self.assertEqual(self.calls[-1], (self.devices[2]["alarm"], "fire"))
+        self.assertEqual(len(self.calls), 3)  # Ein automatisch adressierter Melder bleibt gegen Rückkopplung gesperrt.
         self.hass.states.async_set(self.panel, "armed_away")
         await self.settle()
-        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.calls), 3)  # Scharfschalten ist noch kein Alarmereignis.
         self.hass.states.async_set(self.panel, "triggered")
         await self.settle()
-        self.assertEqual(len(self.calls), 4)  # Rauch hat Vorrang am Ziel.
+        self.assertEqual(len(self.calls), 3)  # Rauch am Ziel blockiert auch den Panel-Befehl.
         self.report(0, "smoke", "off")
         self.report(0, "siren", "clear")
         self.hass.states.async_set(self.panel, "armed_night")
         self.hass.states.async_set(self.panel, "triggered")
         await self.settle()
         self.assertEqual(self.calls[-1], (self.devices[0]["alarm"], "burglar"), self.engine.snapshot()["events"])
+
+    async def test_siren_progression_with_smoke_on_and_reserved_target_never_rebroadcasts(self):
+        await self.save(self.rule("pre_alarm", 0, 1, 2), self.rule("fire", 0, 1, 2),
+                        self.rule("smoke", 1, 2))
+        self.report(0, "smoke", "on")
+        self.report(0, "siren", "pre_alarm")
+        await self.settle()
+        self.assertCountEqual(self.calls, [
+            (self.devices[1]["alarm"], "pre_alarm"), (self.devices[2]["alarm"], "pre_alarm")
+        ])
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.assertCountEqual(self.calls, [
+            (self.devices[1]["alarm"], "pre_alarm"), (self.devices[2]["alarm"], "pre_alarm"),
+            (self.devices[1]["alarm"], "fire"), (self.devices[2]["alarm"], "fire")
+        ])
+        self.report(1, "siren", "fire")
+        self.report(1, "smoke", "on")
+        await self.settle()
+        self.assertEqual(len(self.calls), 4)  # Eigene Sireneneskalation und Rauchmeldung werden nicht zurückgeleitet.
+
+    async def test_configured_smoke_rule_takes_precedence_over_siren_pre_alarm(self):
+        await self.save(self.rule("smoke", 0, 1, 2), self.rule("pre_alarm", 0, 1, 2),
+                        self.rule("fire", 0, 1, 2))
+        self.report(0, "smoke", "on")
+        self.report(0, "siren", "pre_alarm")
+        await self.settle()
+        self.assertCountEqual(self.calls, [
+            (self.devices[1]["alarm"], "fire"), (self.devices[2]["alarm"], "fire")
+        ])
 
     async def test_simultaneous_and_sequential_smoke_without_dashboard(self):
         self.devices.extend(self.device(index) for index in (4, 5, 6))
