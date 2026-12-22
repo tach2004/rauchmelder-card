@@ -227,7 +227,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(self.calls[-1], (self.devices[0]["alarm"], "burglar"), self.engine.snapshot()["events"])
 
-    async def test_siren_progression_with_smoke_on_and_slave_never_rebroadcasts(self):
+    async def test_siren_progression_with_smoke_on_and_reserved_target_never_rebroadcasts(self):
         await self.save(self.rule("pre_alarm", 0, 1, 2), self.rule("fire", 0, 1, 2),
                         self.rule("smoke", 1, 2))
         self.report(0, "smoke", "on")
