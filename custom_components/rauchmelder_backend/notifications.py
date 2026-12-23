@@ -66,12 +66,25 @@ def validate(hass, raw, registry=True):
     return config
 
 
+class NotificationStore(Store):
+    """Treat a failed HA Store write as a failed configuration save."""
+    async def async_save(self, data):
+        self._write_completed = False
+        await super().async_save(data)
+        if not self._write_completed:
+            raise OSError("notification configuration was not saved")
+
+    async def _async_write_data(self, data):
+        await super()._async_write_data(data)
+        self._write_completed = True
+
+
 class Notifications:
     """Owns its config, persistence and listeners; never changes forwarding config."""
     def __init__(self, hass, forwarding):
         self.hass = hass
         self.forwarding = forwarding
-        self.store = Store(hass, 1, DOMAIN + "_notifications", private=True, atomic_writes=True)
+        self.store = NotificationStore(hass, 1, DOMAIN + "_notifications", private=True, atomic_writes=True)
         self.config = {"enabled": False, "rules": []}
         self.revision = uuid4().hex
         self.listeners = []
@@ -136,7 +149,9 @@ class Notifications:
                 # A siren state on a destination melder is an echo while its
                 # forwarding reservation is active. The forwarding rules themselves
                 # are never consulted or modified here.
-                if self.forwarding.source_is_echo_blocked(source["device"]):
+                if (self.forwarding.source_is_echo_blocked(source["device"]) or
+                    source["device"] in self.forwarding.reservations.records or
+                    self.forwarding.reservations.uncertain):
                     continue
                 if old.state not in RANK or RANK[old.state] >= RANK[expected]:
                     continue
