@@ -8,7 +8,7 @@ const git = args => execFileSync('git', args, {
   stdio: ['ignore', 'pipe', 'pipe'],
   maxBuffer: 32 * 1024 * 1024
 });
-const allow = /^(?:\.gitignore|\.gitattributes|AGENTS\.md|SPEC\.md|README\.md|LICENSE|SECURITY\.md|package(?:-lock)?\.json|tsconfig\.json|hacs\.json|src\/[a-z-]+\.ts|dist\/rauchmelder-card\.js|scripts\/[a-z-]+\.mjs|tests\/[a-z.-]+\.mjs|docs\/[a-z-]+\.md|blueprints\/automation\/rauchmelder_backend\/[a-z-]+\.yaml|examples\/[a-z-]+\.yaml|\.github\/workflows\/[a-z-]+\.yml)$/;
+const allow = /^(?:\.gitignore|\.gitattributes|AGENTS\.md|SPEC\.md|README\.md|LICENSE|SECURITY\.md|package(?:-lock)?\.json|tsconfig\.json|hacs\.json|src\/[a-z-]+\.ts|dist\/rauchmelder-card\.js|scripts\/[a-z-]+\.mjs|tests\/[a-z.-]+\.mjs|docs\/[a-z-]+\.md|blueprints\/automation\/rauchmelder_backend\/[a-z_-]+\.yaml|examples\/[a-z-]+\.yaml|\.github\/workflows\/[a-z-]+\.yml)$/;
 const backendPaths = /^(?:custom_components\/rauchmelder_backend\/(?:__init__\.py|alarm_rules\.py|button\.py|config_flow\.py|const\.py|coordinator\.py|reservations\.py|storage\.py|websocket_api\.py|manifest\.json|strings\.json|translations\/(?:de|en)\.json)|scripts\/package-backend\.py|tests\/backend-ha\.py)$/;
 const artworkByPath = new Map(artwork.map(item => [item.path, item]));
 const screenshotPath = 'docs/dashboard.png';
