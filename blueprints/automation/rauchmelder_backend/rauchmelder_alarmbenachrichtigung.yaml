@@ -1,0 +1,68 @@
+blueprint:
+  name: "Rauchmelder Backend – Alarmbenachrichtigung"
+  description: >
+    Benachrichtigt einmal pro ursprünglichem Alarmereignis des Rauchmelder-Backends.
+    Die Meldung enthält den Quellmelder und die Alarmart. Weitergeleitete Alarme
+    der Zielmelder erzeugen keine eigenen Benachrichtigungen, weil das Backend
+    ausschließlich das erkannte Quellereignis veröffentlicht.
+
+    Dieses Blueprint einmal als Automation einrichten. Es benötigt keine
+    manuelle Auswahl einzelner Rauchmelder-Entitäten.
+  domain: automation
+  author: Rauchmelder
+
+  input:
+    notify_service:
+      name: Benachrichtigungsdienst
+      description: Zum Beispiel der Notify-Dienst der Home-Assistant-App.
+      selector:
+        service:
+          filter:
+            domain: notify
+
+    notification_title:
+      name: Benachrichtigungstitel
+      default: "Rauchmelder-Alarm"
+      selector:
+        text:
+
+trigger:
+  - platform: event
+    event_type: rauchmelder_backend_alarm
+
+variables:
+  alarm_type: "{{ trigger.event.data.event_type }}"
+  source_name: >-
+    {{ trigger.event.data.source_name
+       | default(trigger.event.data.source_entity, true) }}
+  source_entity: "{{ trigger.event.data.source_entity | default('unbekannt', true) }}"
+  event_id: "{{ trigger.event.data.event_id }}"
+  alarm_label: >-
+    {% set labels = {
+      'smoke': 'Rauch erkannt',
+      'pre_alarm': 'Voralarm',
+      'fire': 'Feueralarm',
+      'burglar': 'Einbruchalarm',
+      'panel': 'Alarmanlage ausgelöst'
+    } %}
+    {{ labels.get(alarm_type, 'Alarm') }}
+
+action:
+  - service: persistent_notification.create
+    data:
+      notification_id: "rauchmelder_backend_{{ event_id }}"
+      title: "{{ notification_title }} – {{ alarm_label }}"
+      message: >-
+        {{ alarm_label }} am Quellmelder {{ source_name }}.
+        Quelle: {{ source_entity }}
+
+  - service: !input notify_service
+    data:
+      title: "{{ notification_title }} – {{ alarm_label }}"
+      message: >-
+        {{ alarm_label }} am Quellmelder {{ source_name }}.
+        Quelle: {{ source_entity }}
+
+mode: queued
+max: 50
+max_exceeded: warning
