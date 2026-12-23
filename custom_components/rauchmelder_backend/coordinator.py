@@ -15,7 +15,7 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from homeassistant.util import dt as dt_util
 
 from .alarm_rules import DEVICE, identifier, registry_device, source_entity, source_valid, validate_settings
-from .const import API, EVENTS, JOURNAL_LIMIT, SIREN_EVENTS, TONES, VERSION
+from .const import ALARM_EVENT, API, EVENTS, JOURNAL_LIMIT, SIREN_EVENTS, TONES, VERSION
 
 from .reservations import QUIET, Reservations
 MAX_AGE = timedelta(hours=25)
