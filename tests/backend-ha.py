@@ -156,6 +156,64 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         old = self.hass.states.get(entity)
         self.hass.states.async_set(entity, value, {**(dict(old.attributes) if old else {}), **attributes})
 
+    async def test_source_alarm_events_are_unique_and_ignore_forwarded_targets(self):
+        duplicate_fire_rule = self.rule("fire", 0, 3)
+        duplicate_fire_rule["id"] = "rule_fire_0_secondary"
+        await self.save(
+            self.rule("smoke", 0, 1, 2),
+            self.rule("pre_alarm", 0, 1, 2),
+            self.rule("fire", 0, 1, 2),
+            duplicate_fire_rule,
+            self.rule("burglar", 0, 1, 2),
+            self.rule("fire", 1, 0),
+            self.rule("smoke", 1, 0),
+            self.rule("panel", 0, 2),
+        )
+        events = []
+        self.hass.bus.async_listen(
+            "rauchmelder_backend_alarm",
+            lambda event: events.append(dict(event.data)),
+        )
+
+        # The source reports smoke, then separately escalates through pre-alarm/fire.
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.report(0, "siren", "pre_alarm")
+        await self.settle()
+        self.report(0, "siren", "fire")
+        await self.settle()
+
+        # Simulate the fire state echoed by a forwarded target. It must not
+        # create another source notification event.
+        self.report(1, "siren", "fire")
+        await self.settle()
+
+        self.report(0, "siren", "clear")
+        self.report(0, "siren", "burglar")
+        await self.settle()
+        self.hass.states.async_set(self.panel, "armed_away")
+        self.hass.states.async_set(self.panel, "triggered")
+        await self.settle()
+
+        self.assertEqual(
+            [event["event_type"] for event in events],
+            ["smoke", "pre_alarm", "fire", "burglar", "panel"],
+        )
+        self.assertEqual(
+            [event["source_entity"] for event in events],
+            [
+                self.devices[0]["smoke"],
+                self.devices[0]["siren"],
+                self.devices[0]["siren"],
+                self.devices[0]["siren"],
+                self.panel,
+            ],
+        )
+        self.assertEqual(len({event["event_id"] for event in events}), 5)
+        self.assertTrue(all(event["source_name"] == "Demomelder" for event in events[:4]))
+        self.assertEqual(events[0]["source_state"], "on")
+        self.assertEqual(events[2]["source_state"], "fire")
+
     async def test_config_flow_permissions_revision_and_persistence(self):
         self.assertEqual(self.engine.snapshot()["status"], "disabled")
         flow = await self.hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
