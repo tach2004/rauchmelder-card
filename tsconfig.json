@@ -18,6 +18,7 @@
     "src/styles.ts",
     "src/editor-styles.ts",
     "src/relay.ts",
+    "src/notifications.ts",
     "src/editor.ts",
     "src/card.ts"
   ]
