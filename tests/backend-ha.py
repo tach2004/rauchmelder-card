@@ -713,6 +713,56 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [(self.devices[1]["alarm"], "fire"), (self.devices[0]["alarm"], "fire")])
 
 
+    async def test_notifications_are_independent_from_forwarding_and_emit_source_events(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        config = {"enabled": True, "rules": [
+            {"id": "notify_smoke_a", "event": "smoke", "source": self.devices[0], "enabled": True},
+            {"id": "notify_pre_a", "event": "pre_alarm", "source": self.devices[0], "enabled": True},
+            {"id": "notify_fire_a", "event": "fire", "source": self.devices[0], "enabled": True},
+        ]}
+        await notifications.save(config, notifications.revision)
+        self.assertFalse(self.engine.config["enabled"])
+        self.assertEqual(self.engine.config["rules"], [])
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in received], ["smoke"])
+        self.report(0, "siren", "pre_alarm")
+        await self.settle()
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in received], ["smoke", "pre_alarm", "fire"])
+        self.assertEqual([item["source_entity"] for item in received],
+                         [self.devices[0]["smoke"], self.devices[0]["siren"], self.devices[0]["siren"]])
+        self.assertEqual(self.calls, [])
+
+    async def test_notifications_suppress_forwarded_echo_and_have_independent_master_switch(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_fire_b", "event": "fire", "source": self.devices[1], "enabled": True},
+        ]}, notifications.revision)
+        owner = self.devices[1]["device"]
+        self.engine.reservations.records[owner] = [3, 100, "automatic", False, False]
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual(received, [])
+        self.engine.reservations.records.clear()
+        self.report(1, "siren", "clear")
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in received], ["fire"])
+        await notifications.save({"enabled": False, "rules": notifications.config["rules"]},
+                                 notifications.revision)
+        self.report(1, "siren", "clear")
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual(len(received), 1)
+        self.assertFalse(self.engine.config["enabled"])
+
+
 class MarketplaceTests(unittest.TestCase):
     def test_dashboard_release_assets_and_source_tree_fallback(self):
         # Exercise the actual installed Core downloader method with local GitHub fixtures.
