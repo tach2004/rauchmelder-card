@@ -1342,7 +1342,7 @@ var Rauchmelder;
 "use strict";
 var Rauchmelder;
 (function (Rauchmelder) {
-    Rauchmelder.relayVersion = '0.1.3';
+    Rauchmelder.relayVersion = '0.1.4';
     const protocol = 1;
     const endpoint = 'rauchmelder_backend/';
     Rauchmelder.relayKinds = {
