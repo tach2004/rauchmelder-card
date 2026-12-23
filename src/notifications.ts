@@ -1,0 +1,141 @@
+namespace Rauchmelder {
+  type NotificationKind = 'smoke'|'pre_alarm'|'fire'|'burglar'|'panel';
+  type NotificationDevice = {device:string; smoke:string; siren:string; alarm:string};
+  type NotificationRule = {id:string; event:NotificationKind; source:string|NotificationDevice; enabled:boolean};
+  type NotificationSettings = {enabled:boolean; rules:NotificationRule[]};
+  type NotificationSnapshot = {revision:string; config:NotificationSettings; status:string};
+
+  export class NotificationsEditor {
+    private view?:HTMLElement;
+    private snapshot?:NotificationSnapshot;
+    private draft?:NotificationSettings;
+    private unsubscribe?:()=>void;
+    private connection?:Hass['connection'];
+    private saving=false;
+    private message='';
+
+    constructor(private context:()=>{hass?:Hass; config:Config}) {}
+
+    mount() {
+      this.view=el('div','section-body');
+      this.render();
+      return this.view;
+    }
+
+    connect() {
+      const hass=this.context().hass, connection=hass?.connection;
+      if (!connection?.subscribeMessage || connection===this.connection) return;
+      this.disconnect();
+      this.connection=connection;
+      void connection.subscribeMessage<NotificationSnapshot>(snapshot=>{
+        this.snapshot=snapshot;
+        if (!this.draft) this.reload();
+        else this.render();
+      },{type:'rauchmelder_backend/notifications/subscribe',api:1}).then(unsubscribe=>{
+        if(this.connection===connection) this.unsubscribe=unsubscribe;
+        else unsubscribe();
+      }).catch(()=>{this.message='Backend nicht erreichbar oder keine Administratorrechte.';this.render();});
+    }
+
+    disconnect() {
+      this.unsubscribe?.();
+      this.unsubscribe=undefined;
+      this.connection=undefined;
+      this.snapshot=undefined;
+      this.draft=undefined;
+    }
+
+    private reload() {
+      this.draft=this.snapshot?structuredClone(this.snapshot.config):undefined;
+      this.message='';
+      this.render();
+    }
+
+    private devices() {
+      const {hass,config}=this.context();
+      const result=new Map<string,NotificationDevice>();
+      for(const device of config.devices) {
+        const smoke=device.entities.smoke, siren=device.entities.siren_state, alarm=device.entities.alarm;
+        const owner=smoke?hass?.entities?.[smoke]?.device_id:undefined;
+        if(!owner||!smoke||!siren||!alarm) continue;
+        if(hass?.entities?.[siren]?.device_id!==owner||hass?.entities?.[alarm]?.device_id!==owner) continue;
+        result.set(owner,{device:owner,smoke,siren,alarm});
+      }
+      return result;
+    }
+
+    private async save() {
+      const hass=this.context().hass;
+      if(!hass?.callWS||!this.snapshot||!this.draft||this.saving) return;
+      this.saving=true;this.render();
+      try {
+        this.snapshot=await hass.callWS<NotificationSnapshot>({
+          type:'rauchmelder_backend/notifications/save',api:1,
+          revision:this.snapshot.revision,config:structuredClone(this.draft)
+        });
+        this.draft=structuredClone(this.snapshot.config);
+        this.message='Benachrichtigungsregeln gespeichert.';
+      } catch(error) {
+        const code=(error as {code?:string})?.code;
+        this.message=code==='invalid_rules'?'Bitte Ereignisse und Melderzuordnungen prüfen.':
+          code==='conflict'?'Die Konfiguration wurde geändert. Bitte neu laden.':'Speichern fehlgeschlagen.';
+      } finally {this.saving=false;this.render();}
+    }
+
+    private render() {
+      if(!this.view) return;
+      const {hass,config}=this.context();
+      const draft=this.draft, devices=this.devices();
+      const status=this.snapshot?.status==='active'?'Aktiv':this.snapshot?.status==='disabled'?'Deaktiviert':
+        this.snapshot?.status==='configuration_error'?'Konfigurationsfehler':'Backend nicht verbunden';
+      const notice=el('p','hint',this.message||status);
+      this.view.replaceChildren(notice,button('Benachrichtigungsbackend prüfen',()=>{this.connection=undefined;this.connect();}));
+      if(!draft) {
+        this.view.append(el('p','hint','Die unabhängige Benachrichtigungskonfiguration wird vom Backend geladen. Backend-Integration und Administratorverbindung erforderlich.'));
+        return;
+      }
+      const master=el('label','check'), checkbox=el('input');
+      checkbox.type='checkbox';checkbox.checked=draft.enabled;
+      checkbox.addEventListener('change',()=>{draft.enabled=checkbox.checked;});
+      master.append(checkbox,document.createTextNode('HA-Benachrichtigungen installationsweit aktivieren'));
+      this.view.append(master,el('p','hint','Unabhängig von der automatischen Alarmvernetzung. Änderungen an Weiterleitungsregeln beeinflussen diese Einstellungen nicht.'));
+      for(const rule of draft.rules) {
+        const row=el('fieldset','section-body');
+        row.append(el('legend','', 'Benachrichtigungsregel'));
+        const event=el('select');
+        const events:[NotificationKind,string][]=[
+          ['smoke','Rauch erkannt'],['pre_alarm','Voralarm'],['fire','Feueralarm'],
+          ['burglar','Einbruchalarm'],['panel','Alarmanlage ausgelöst']];
+        for(const [id,label] of events){const option=el('option','',label);option.value=id;event.append(option);}
+        event.value=rule.event;event.addEventListener('change',()=>{rule.event=event.value as NotificationKind;this.render();});
+        const eventLabel=el('label','field');eventLabel.append(document.createTextNode('Ereignis'),event);
+        row.append(eventLabel);
+        const source=el('select');
+        const panel=rule.event==='panel';
+        const options:[string,string][] = panel
+          ? (config.alarm_panel?[[config.alarm_panel,'Konfigurierte Alarmanlage']]:[])
+          : [...devices].map(([id,ref])=>[id,hass?.devices?.[id]?.name_by_user||hass?.devices?.[id]?.name||ref.smoke]);
+        for(const [id,label] of options){const option=el('option','',label);option.value=id;source.append(option);}
+        const current=typeof rule.source==='string'?rule.source:rule.source.device;
+        if(current&&!options.some(([id])=>id===current)){const option=el('option','',current+' (nicht verfügbar)');option.value=current;source.append(option);}
+        source.value=current;
+        source.addEventListener('change',()=>{rule.source=panel?source.value:devices.get(source.value)||'';});
+        const sourceLabel=el('label','field');sourceLabel.append(document.createTextNode('Quellmelder / Alarmanlage'),source);
+        row.append(sourceLabel);
+        const enabled=el('label','check'), active=el('input');active.type='checkbox';active.checked=rule.enabled;
+        active.addEventListener('change',()=>{rule.enabled=active.checked;});
+        enabled.append(active,document.createTextNode('Regel aktivieren'));row.append(enabled);
+        row.append(button('Regel löschen',()=>{draft.rules=draft.rules.filter(item=>item!==rule);this.render();}));
+        this.view.append(row);
+      }
+      this.view.append(button('Neue Benachrichtigungsregel',()=>{
+        const first=devices.values().next().value;
+        const panel=config.alarm_panel;
+        if(!first&&!panel)return;
+        draft.rules.push({id:crypto.randomUUID(),event:first?'smoke':'panel',source:first||panel!,enabled:false});
+        this.render();
+      }),button('Benachrichtigungen speichern',()=>void this.save()),button('Konfiguration neu laden',()=>this.reload()));
+      if(this.saving) this.view.append(el('p','hint','Speichern …'));
+    }
+  }
+}
