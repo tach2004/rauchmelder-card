@@ -107,7 +107,7 @@ namespace Rauchmelder {
           ['smoke','Rauch erkannt'],['pre_alarm','Voralarm'],['fire','Feueralarm'],
           ['burglar','Einbruchalarm'],['panel','Alarmanlage ausgelöst']];
         for(const [id,label] of events){const option=el('option','',label);option.value=id;event.append(option);}
-        event.value=rule.event;event.addEventListener('change',()=>{rule.event=event.value as NotificationKind;this.render();});
+        event.value=rule.event;event.addEventListener('change',()=>{rule.event=event.value as NotificationKind;rule.source=rule.event==='panel'?(config.alarm_panel||''):(devices.values().next().value||'');this.render();});
         const eventLabel=el('label','field');eventLabel.append(document.createTextNode('Ereignis'),event);
         row.append(eventLabel);
         const source=el('select');
