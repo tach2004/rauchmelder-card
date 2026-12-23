@@ -57,7 +57,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         run_path("scripts/package-backend.py")["package"](archive)
         with ZipFile(archive) as packed:
             self.assertIn(f"{DOMAIN}/manifest.json", packed.namelist())
-            self.assertEqual(len(packed.namelist()), 13)
+            self.assertEqual(len(packed.namelist()), 14)
             packed.extractall(root / "custom_components")
         self.hass = hass = HomeAssistant(str(root))
         hass.config_entries = config_entries.ConfigEntries(hass, {})
