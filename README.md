@@ -58,7 +58,7 @@ Die Benachrichtigungen sind ein eigenständiger Backend-Bereich und benötigen *
 
 Unterstützt werden **Rauch erkannt**, **Voralarm**, **Feueralarm**, **Einbruchalarm** und **Alarmanlage ausgelöst**. Voralarm und Feueralarm sind getrennte Ereignisse. Eine spätere Eskalation kann daher eine weitere Benachrichtigung auslösen. Bei Sirenenereignissen verwendet das Backend die bestehende Echo-Erkennung, damit eine vom Backend weitergeleitete Sirenenmeldung am Zielmelder keine zusätzliche Benachrichtigung erzeugt. Die Weiterleitungsregeln und ihre Prioritätslogik werden dafür nicht verändert.
 
-Die Ereignisse werden lokal als `rauchmelder_backend_notification` auf dem Home-Assistant-Event-Bus veröffentlicht. Die Nutzdaten enthalten Ereignistyp, Quell-Entität, Quellname, Quellgerät und Zeitstempel. Es werden keine Geräte- oder Kontodaten an externe Dienste übertragen; die Zustellung an einen Notify-Dienst erfolgt ausschließlich durch die von dir eingerichtete HA-Automation.
+Die Ereignisse werden lokal als `rauchmelder_backend_notification` auf dem Home-Assistant-Event-Bus veröffentlicht. Die Nutzdaten enthalten Ereignistyp, Quell-Entität, Quellname, Quellgerät und Zeitstempel. Das Backend selbst überträgt keine Daten an externe Dienste. Die von dir eingerichtete Automation übergibt den Nachrichtentext an den ausgewählten Notify-Dienst; dessen Datenschutz und Übertragungsweg hängen von diesem Dienst ab.
 
 ## Einrichtung
 
