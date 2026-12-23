@@ -9,6 +9,7 @@ from uuid import uuid4
 import voluptuous as vol
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context, CoreState, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_state_change_event, async_track_state_report_event
 from homeassistant.util import dt as dt_util
@@ -247,6 +248,7 @@ class Forwarding:
             state.attributes.get("restored") for state in (old, new)
         ):
             return
+        emitted = set()
         for rule in self.config["rules"]:
             if not rule["enabled"] or source_entity(rule) != new.entity_id:
                 continue
@@ -263,23 +265,58 @@ class Forwarding:
                 "armed_custom_bypass", "arming", "pending"
             }:
                 continue
-            if isinstance(rule["source"], dict):
-                source = rule["source"]
-                if self.source_is_echo_blocked(source["device"]):
-                    continue
+            source = rule["source"]
+            if isinstance(source, dict) and self.source_is_echo_blocked(source["device"]):
+                continue
+
             if kind in SIREN_EVENTS:
                 self.reservations.reconcile()
                 source = rule["source"]
+                if (
+                    source["device"] in self.reservations.records
+                    or self.reservations.uncertain
+                    or TONES.get(old.state, 99) >= TONES[tone]
+                ):
+                    continue
+
+            # This event describes the original source transition, never a target
+            # command. Multiple forwarding rules for the same source/event still
+            # produce exactly one HA event.
+            event_key = (kind, new.entity_id)
+            if event_key not in emitted:
+                device = (
+                    dr.async_get(self.hass).async_get(source["device"])
+                    if isinstance(source, dict) else None
+                )
+                source_name = (
+                    (device.name_by_user or device.name) if device else None
+                ) or new.attributes.get("friendly_name") or new.entity_id
+                self.hass.bus.async_fire(ALARM_EVENT, {
+                    "event_id": uuid4().hex,
+                    "event_type": kind,
+                    "source_entity": new.entity_id,
+                    "source_name": source_name,
+                    "source_state": new.state,
+                    "occurred_at": new.last_changed.isoformat(),
+                })
+                emitted.add(event_key)
+
+            if kind in SIREN_EVENTS:
+                # The opt-in controls forwarding only. HA notifications remain
+                # independent of whether forwarding is enabled for siren events.
+                if not rule["allow_siren"]:
+                    continue
                 smoke_rule = any(
                     candidate["enabled"] and candidate["event"] == "smoke" and
                     candidate["source"]["device"] == source["device"]
                     for candidate in self.config["rules"]
                     if isinstance(candidate["source"], dict)
                 )
-                if (not rule["allow_siren"] or source["device"] in self.reservations.records or
-                    self.reservations.uncertain or TONES.get(old.state, 99) >= TONES[tone] or
-                    smoke_rule and self.hass.states.is_state(source["smoke"], "on")):
+                # Keep the existing forwarding priority: smoke is forwarded once
+                # as fire; the subsequent siren escalation is still published to HA.
+                if smoke_rule and self.hass.states.is_state(source["smoke"], "on"):
                     continue
+
             record = {"id": uuid4().hex, "source": new.entity_id, "event": kind,
                       "time": new.last_changed.isoformat(), "tone": tone,
                       "targets": [target["alarm"] for target in rule["targets"]], "results": {}}
