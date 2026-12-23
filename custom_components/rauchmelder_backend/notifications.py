@@ -26,7 +26,7 @@ RULE = vol.Schema({
     vol.Required("id"): identifier,
     vol.Required("event"): vol.In(KINDS),
     vol.Required("enabled"): bool,
-    vol.Required("source"): vol.Any(DEVICE, vol.All(str, vol.Match(r"^alarm_control_panel\\.[a-z0-9_]{1,200}$"))),
+    vol.Required("source"): vol.Any(DEVICE, vol.All(str, vol.Match(r"^alarm_control_panel\.[a-z0-9_]{1,200}$"))),
 })
 SETTINGS = vol.Schema({
     vol.Required("enabled"): bool,
