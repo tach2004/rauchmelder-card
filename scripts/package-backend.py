@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "rauchmelder_backend"
 FILES = (
     "__init__.py", "alarm_rules.py", "button.py", "config_flow.py", "const.py", "coordinator.py",
-    "manifest.json", "reservations.py", "storage.py", "strings.json", "translations/de.json",
+    "manifest.json", "notifications.py", "reservations.py", "storage.py", "strings.json", "translations/de.json",
     "translations/en.json", "websocket_api.py",
 )
 
