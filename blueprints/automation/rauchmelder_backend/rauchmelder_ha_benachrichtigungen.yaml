@@ -1,0 +1,45 @@
+blueprint:
+  name: Rauchmelder – unabhängige HA-Benachrichtigungen
+  description: >-
+    Reagiert auf die eigenständigen Benachrichtigungsereignisse des Rauchmelder-Backends.
+    Die Alarmvernetzung muss dafür nicht aktiviert oder konfiguriert sein.
+  domain: automation
+  input:
+    notify_service:
+      name: Benachrichtigungsdienst
+      description: Zum Beispiel notify.mobile_app_dein_geraet.
+      selector:
+        text:
+    title:
+      name: Titel
+      default: Rauchmelder-Alarm
+      selector:
+        text:
+
+trigger:
+  - platform: event
+    event_type: rauchmelder_backend_notification
+
+action:
+  - variables:
+      alarm_title: !input title
+      alarm_message: >-
+        {{ trigger.event.data.source_name }} meldet
+        {{ {
+          'smoke': 'Rauch erkannt',
+          'pre_alarm': 'Voralarm',
+          'fire': 'Feueralarm',
+          'burglar': 'Einbruchalarm',
+          'panel': 'Alarmanlage ausgelöst'
+        }.get(trigger.event.data.event_type, trigger.event.data.event_type) }}.
+  - service: persistent_notification.create
+    data:
+      title: "{{ alarm_title }}"
+      message: "{{ alarm_message }}"
+      notification_id: "rauchmelder_{{ trigger.event.data.event_id }}"
+  - service: !input notify_service
+    data:
+      title: "{{ alarm_title }}"
+      message: "{{ alarm_message }}"
+mode: parallel
+max: 20
