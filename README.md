@@ -46,6 +46,20 @@ Das Backend arbeitet auch weiter, wenn die Anzeige ausgeblendet oder die Karte a
 
 Erkannte manuelle Sirenentests werden von der Vernetzung nicht weitergeleitet. Administratoren können abgeschlossene Ereignisse über **Alarmvernetzung zurücksetzen** im Dashboard oder über die gleichnamige native HA-Button-Entität freigeben. Ein bestätigter Stopp für **alle freigegebenen Melder** fordert anschließend ebenfalls eine globale Rücksetzung an. Aktive und unklare Ereignisse bleiben bis zur gemeldeten Entwarnung geschützt. Regeln und Freigaben bleiben erhalten.
 
+## Unabhängige HA-Benachrichtigungen
+
+Die Benachrichtigungen sind ein eigenständiger Backend-Bereich und benötigen **keine aktive Alarmvernetzung**. Ihre Regeln, ihr Hauptschalter und ihre Speicherung sind von der Weiterleitung getrennt. Eine Rauchbenachrichtigung kann daher auch dann ausgelöst werden, wenn keine Rauch-Weiterleitungsregel existiert.
+
+1. Installiere und lade das Rauchmelder-Backend wie oben beschrieben.
+2. Öffne den Karteneditor und den neuen Bereich **HA-Benachrichtigungen**.
+3. Aktiviere den eigenen Hauptschalter, lege Regeln für Quellmelder und Ereignisse an und speichere sie. Jede Regel ist zunächst deaktiviert.
+4. Importiere `blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml` in Home Assistant unter **Einstellungen → Automatisierungen & Szenen → Blueprints**.
+5. Erstelle aus dem Blueprint eine Automation und wähle den gewünschten `notify.`-Dienst. Die Automation erzeugt eine persistente HA-Benachrichtigung und sendet zusätzlich eine Nachricht über den gewählten Dienst.
+
+Unterstützt werden **Rauch erkannt**, **Voralarm**, **Feueralarm**, **Einbruchalarm** und **Alarmanlage ausgelöst**. Voralarm und Feueralarm sind getrennte Ereignisse. Eine spätere Eskalation kann daher eine weitere Benachrichtigung auslösen. Bei Sirenenereignissen verwendet das Backend die bestehende Echo-Erkennung, damit eine vom Backend weitergeleitete Sirenenmeldung am Zielmelder keine zusätzliche Benachrichtigung erzeugt. Die Weiterleitungsregeln und ihre Prioritätslogik werden dafür nicht verändert.
+
+Die Ereignisse werden lokal als `rauchmelder_backend_notification` auf dem Home-Assistant-Event-Bus veröffentlicht. Die Nutzdaten enthalten Ereignistyp, Quell-Entität, Quellname, Quellgerät und Zeitstempel. Es werden keine Geräte- oder Kontodaten an externe Dienste übertragen; die Zustellung an einen Notify-Dienst erfolgt ausschließlich durch die von dir eingerichtete HA-Automation.
+
 ## Einrichtung
 
 1. Öffne dein Dashboard im Bearbeitungsmodus und füge die **Rauchmelder Card** hinzu.
