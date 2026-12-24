@@ -9,6 +9,22 @@ function fixture(fn){const d=mkdtempSync(join(tmpdir(),'privacy-demo-'));try{mkd
 test('guard refuses unapproved binary and synthetic non-example email without exposing the value',()=>fixture((d,run)=>{writeFileSync(join(d,'README.md'),'Example');assert.equal(run().status,0);writeFileSync(join(d,'README.md'),['demo','local.test'].join('@'));const x=run();assert.equal(x.status,1);assert.ok(!x.stderr.includes('local.test'));writeFileSync(join(d,'README.md'),'Example');writeFileSync(join(d,'secret.png'),'not an image');assert.equal(run().status,1);}));
 test('guard refuses wrong author name and scans staged files',()=>fixture((d,run,git)=>{writeFileSync(join(d,'README.md'),'Example');git('init','-b','main');git('add','.');assert.equal(run(['--staged']).status,0);git('commit','-m','Initial example');assert.equal(run(['--history'],{PUBLIC_GIT_NAME:'Different Demo'}).status,1);assert.equal(run(['--history'],{PUBLIC_GIT_NAME:'public-demo'}).status,0);writeFileSync(join(d,'README.md'),['demo','local.test'].join('@'));git('add','README.md');writeFileSync(join(d,'README.md'),'Example');assert.equal(run(['--staged']).status,1);}));
 
+test('guard ignores unrelated branch history while scanning checked-out ancestry', () => fixture((d, run, git) => {
+  writeFileSync(join(d, 'README.md'), 'Example');
+  git('init', '-b', 'main');
+  git('add', '.');
+  git('commit', '-m', 'Initial example');
+
+  git('switch', '-c', 'unrelated-history');
+  writeFileSync(join(d, 'private-branch-only.png'), 'synthetic unrelated file');
+  git('add', 'private-branch-only.png');
+  git('commit', '-m', 'Unrelated branch commit');
+
+  git('switch', 'main');
+  const result = run(['--history'], { PUBLIC_GIT_NAME: 'public-demo' });
+  assert.equal(result.status, 0);
+}));
+
 test('guard scans historical commit messages without exposing the matched value', () => fixture((d, run, git) => {
   writeFileSync(join(d, 'README.md'), 'Example');
   git('init', '-b', 'main');
