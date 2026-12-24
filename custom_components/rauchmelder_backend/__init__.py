@@ -18,7 +18,7 @@ async def async_setup_entry(hass, entry):
         raise ConfigEntryError("A forwarding backend is already installed")
 
     runtime = Forwarding(hass, store_for(hass))
-    notifications = Notifications(hass, runtime)
+    notifications = Notifications(hass, runtime.reservations)
     # Notification storage is initialized concurrently. Its failure or slow I/O
     # must never hold up the forwarding backend's own startup.
     notifications.start_loading()
