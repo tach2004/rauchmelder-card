@@ -23,8 +23,17 @@ KINDS = {
     "panel": (None, "triggered"),
 }
 RANK = {"clear": 0, "silenced": 0, "burglar": 1, "pre_alarm": 2, "fire": 3}
+# These states can precede a newly observed alarm without proving that the
+# alarm is a duplicate. This matters when a device reconnects or self-tests.
+UNKNOWN_SIREN_PREDECESSORS = {"unknown", "unavailable", "self_test"}
+UNKNOWN_SMOKE_PREDECESSORS = {"unknown", "unavailable"}
 PANEL_IDLE = {"disarmed", "armed_home", "armed_away", "armed_night", "armed_vacation",
-              "armed_custom_bypass", "arming", "pending"}
+              "armed_custom_bypass", "arming", "pending", "disarming", "unknown", "unavailable"}
+# Only actions which can have caused a siren command suppress a notification.
+# A query is read-only and must not hide a genuine alarm reported in its reply.
+SIREN_ECHO_RESERVATION_KINDS = {
+    "automatic", "failed", "legacy", "reset", "stopping", "manual",
+}
 RULE = vol.Schema({
     vol.Required("id"): identifier,
     vol.Required("event"): vol.In(KINDS),
@@ -184,18 +193,23 @@ class Notifications:
                 continue
             source = rule["source"]
             if kind == "smoke":
-                if old.state != "off":
+                if old.state != "off" and old.state not in UNKNOWN_SMOKE_PREDECESSORS:
                     continue
             elif kind == "panel":
                 if old.state not in PANEL_IDLE:
                     continue
             else:
-                # Suppress only a known reservation for this exact device. The
-                # forwarding runtime's global uncertainty guard remains untouched:
-                # it protects automatic forwarding, not unrelated notifications.
-                if source["device"] in self.reservations.records:
+                # Suppress only reservations that can represent a siren command.
+                # A read-only "query" reservation must not hide a real alarm
+                # returned by the queried device.
+                reservation = self.reservations.records.get(source["device"])
+                if reservation and reservation[2] in SIREN_ECHO_RESERVATION_KINDS:
                     continue
-                if old.state not in RANK or RANK[old.state] >= RANK[expected]:
+                previous_rank = RANK.get(old.state)
+                if previous_rank is None:
+                    if old.state not in UNKNOWN_SIREN_PREDECESSORS:
+                        continue
+                elif previous_rank >= RANK[expected]:
                     continue
             key = (kind, new.entity_id)
             if key in emitted:
