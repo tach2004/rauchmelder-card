@@ -179,9 +179,9 @@ class Notifications:
         if self.closed or not self.loaded or not self.activated or self.load_error or not self.config["enabled"]:
             return
         old, new = event.data.get("old_state"), event.data.get("new_state")
-        if not old or not new or old.state == new.state or any(
-            state.attributes.get("restored") for state in (old, new)
-        ):
+        # Ignore a restored snapshot as the new state, but accept a live
+        # report that changes a previously restored state into an alarm.
+        if not old or not new or old.state == new.state or new.attributes.get("restored"):
             return
         emitted = set()
         for rule in self.config["rules"]:
