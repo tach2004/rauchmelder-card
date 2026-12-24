@@ -362,8 +362,9 @@ export async function testEditor(page) {
     const save=[...section.querySelectorAll('button')].find(button=>button.textContent==='Benachrichtigungen speichern');
     save.click();
     await new Promise(resolve=>setTimeout(resolve,0));
-    const submitted={revision:requests[0]?.revision,event:requests[0]?.config.rules[0]?.event,
-      source:requests[0]?.config.rules[0]?.source?.device};
+    const request=requests.find(item=>item.type==='rauchmelder_backend/notifications/save');
+    const submitted={revision:request?.revision,event:request?.config?.rules?.[0]?.event,
+      source:request?.config?.rules?.[0]?.source?.device,requestCount:requests.length};
     snapshot={revision:'notify-r3',status:'active',config:{enabled:true,rules:[
       {id:'notify-rule-b',event:'pre_alarm',source:{device:'demo-notify-b',...source},enabled:true}
     ]}};
