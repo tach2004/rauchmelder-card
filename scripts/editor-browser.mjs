@@ -364,7 +364,8 @@ export async function testEditor(page) {
     await new Promise(resolve=>setTimeout(resolve,0));
     const request=requests.find(item=>item.type==='rauchmelder_backend/notifications/save');
     const submitted={revision:request?.revision,event:request?.config?.rules?.[0]?.event,
-      source:request?.config?.rules?.[0]?.source?.device,requestCount:requests.length};
+      source:request?.config?.rules?.[0]?.source?.device};
+    const notificationSaveCount=requests.filter(item=>item.type==='rauchmelder_backend/notifications/save').length;
     snapshot={revision:'notify-r3',status:'active',config:{enabled:true,rules:[
       {id:'notify-rule-b',event:'pre_alarm',source:{device:'demo-notify-b',...source},enabled:true}
     ]}};
@@ -378,7 +379,7 @@ export async function testEditor(page) {
     hass.connection.connected=true;
     t.editor.hass=hass;
     await new Promise(resolve=>setTimeout(resolve,0));
-    return {retainedSource,submitted,staleDisabled,subscriptions};
+    return {retainedSource,submitted,staleDisabled,subscriptions,notificationSaveCount};
   });
   assert.equal(notifications.retainedSource,'demo-notify-b',
     'Changing smoke/pre-alarm/fire/burglar must preserve the selected physical source');
@@ -386,6 +387,7 @@ export async function testEditor(page) {
     'Save must use the revision belonging to the edited draft and retain the correct source');
   assert.equal(notifications.staleDisabled,true,
     'A newer server revision must disable saving an older notification draft');
+  assert.equal(notifications.notificationSaveCount,1,'Exactly one notification save request must be sent');
   assert.equal(notifications.subscriptions,2,
     'The notification editor must reconnect when the same HA connection object reconnects');
 
