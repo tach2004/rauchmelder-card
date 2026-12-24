@@ -86,9 +86,9 @@ class NotificationStore(Store):
 class Notifications:
     """Owns its config, persistence and listeners; never changes forwarding config."""
 
-    def __init__(self, hass, forwarding):
+    def __init__(self, hass, reservations):
         self.hass = hass
-        self.forwarding = forwarding
+        self.reservations = reservations
         self.store = NotificationStore(hass, 1, DOMAIN + "_notifications", private=True, atomic_writes=True)
         self.config = {"enabled": False, "rules": []}
         self.revision = uuid4().hex
@@ -193,7 +193,7 @@ class Notifications:
                 # Suppress only a known reservation for this exact device. The
                 # forwarding runtime's global uncertainty guard remains untouched:
                 # it protects automatic forwarding, not unrelated notifications.
-                if source["device"] in self.forwarding.reservations.records:
+                if source["device"] in self.reservations.records:
                     continue
                 if old.state not in RANK or RANK[old.state] >= RANK[expected]:
                     continue
