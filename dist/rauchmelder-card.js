@@ -290,7 +290,7 @@ var Rauchmelder;
         }));
         return {
             type: 'custom:rauchmelder-card', title: typeof raw.title === 'string' ? raw.title : 'Rauchmelder-Zentrale',
-            house_image: localImage(raw.house_image), devices, rooms, controls: raw.controls === true, show_relay: raw.show_relay !== false,
+            house_image: localImage(raw.house_image), devices, rooms, controls: raw.controls === true, show_relay: raw.show_relay !== false, show_notifications: raw.show_notifications !== false,
             animations: raw.animations !== false, air_quality_rating: raw.air_quality_rating !== false,
             battery_warning: bounded(raw.battery_warning, 0, 100, 20),
             max_age_minutes: bounded(raw.max_age_minutes, 0, 10080, 1500), panel_controls: raw.panel_controls === true, show_alarm_panel: raw.show_alarm_panel !== false,
@@ -1175,7 +1175,9 @@ button.room-label::after { content:""; position:absolute; inset:-.35em -.24em }
 .alarm-report { padding-left:1em; border-left:1px solid #45616b }
 .relay { padding:.65em .87em }
 .relay > small { display:block }
-.relay-history { margin-top:.4em }
+.notification-dashboard { padding:.65em .87em }
+.notification-dashboard > small { display:block }
+.relay-history, .notification-history { margin-top:.4em }
 .relay-event { margin:.4em 0; border-top:1px solid var(--border); padding-top:.35em; }
 .relay-event ul { margin:.3em 0; padding-inline-start:1.35em }
 .alarm-status { color:var(--status); font-size:.92em }
@@ -1342,7 +1344,7 @@ var Rauchmelder;
 "use strict";
 var Rauchmelder;
 (function (Rauchmelder) {
-    Rauchmelder.relayVersion = '0.1.4';
+    Rauchmelder.relayVersion = '0.1.5';
     const protocol = 1;
     const endpoint = 'rauchmelder_backend/';
     Rauchmelder.relayKinds = {
@@ -1980,6 +1982,153 @@ var Rauchmelder;
         }
     }
     Rauchmelder.NotificationsEditor = NotificationsEditor;
+})(Rauchmelder || (Rauchmelder = {}));
+(function (Rauchmelder) {
+    const notificationStatusLabels = {
+        active: 'Betriebsbereit',
+        disabled: 'Deaktiviert',
+        starting: 'Initialisierung läuft',
+        configuration_error: 'Konfigurationsfehler',
+        unavailable: 'Backend nicht erreichbar',
+        loading: 'Backend wird geladen',
+        not_installed: 'Backend nicht installiert',
+        incompatible_version: 'Inkompatible Backend-Version',
+        unauthorized: 'Backend-Daten nur für Administratoren'
+    };
+    const notificationEventLabels = {
+        smoke: 'Rauch erkannt',
+        pre_alarm: 'Voralarm',
+        fire: 'Feueralarm',
+        burglar: 'Einbruchalarm',
+        panel: 'Alarmanlage ausgelöst'
+    };
+    const notificationResultLabels = {
+        pending: 'Notify-Aufruf ausstehend',
+        sent: 'Notify-Service erfolgreich ausgeführt',
+        unconfirmed: 'Keine Erfolgsrückmeldung erhalten'
+    };
+    class NotificationsConnection {
+        changed;
+        snapshot;
+        state = 'not_installed';
+        connection;
+        epoch = 0;
+        unsubscribe;
+        connecting = false;
+        constructor(changed) {
+            this.changed = changed;
+        }
+        disconnect() {
+            this.epoch++;
+            this.unsubscribe?.();
+            this.unsubscribe = undefined;
+            this.connection = undefined;
+            this.connecting = false;
+            this.snapshot = undefined;
+            this.state = 'not_installed';
+        }
+        connect(hass, retry = false) {
+            const connection = hass?.connection;
+            if (!retry && connection && connection === this.connection &&
+                hass?.connected !== false && connection.connected !== false &&
+                (this.unsubscribe || this.connecting))
+                return;
+            if (!connection?.subscribeMessage || hass?.connected === false || connection.connected === false) {
+                const state = connection?.connected === false || hass?.connected === false ? 'unavailable' : 'not_installed';
+                if (retry || this.connection || this.state !== state) {
+                    this.disconnect();
+                    this.state = state;
+                    this.changed();
+                }
+                return;
+            }
+            this.disconnect();
+            this.connection = connection;
+            if (hass?.user?.is_admin === false) {
+                this.state = 'unauthorized';
+                this.changed();
+                return;
+            }
+            const epoch = this.epoch;
+            this.connecting = true;
+            this.state = 'loading';
+            this.changed();
+            void connection.subscribeMessage(snapshot => {
+                if (epoch !== this.epoch)
+                    return;
+                if (!snapshot || typeof snapshot.status !== 'string' || !snapshot.config ||
+                    !Array.isArray(snapshot.config.rules) || !Array.isArray(snapshot.history)) {
+                    this.snapshot = undefined;
+                    this.state = 'incompatible_version';
+                }
+                else {
+                    this.snapshot = snapshot;
+                    this.state = snapshot.status;
+                }
+                this.changed();
+            }, { type: 'rauchmelder_backend/notifications/subscribe', api: 1 }).then(unsubscribe => {
+                if (epoch === this.epoch && this.connection === connection) {
+                    this.unsubscribe = unsubscribe;
+                    this.connecting = false;
+                }
+                else
+                    unsubscribe();
+            }).catch(error => {
+                if (epoch !== this.epoch)
+                    return;
+                this.unsubscribe = undefined;
+                this.connecting = false;
+                const code = error?.code;
+                this.state = code === 'unknown_command' ? 'not_installed' :
+                    code === 'incompatible_version' ? 'incompatible_version' :
+                        code === 'unauthorized' ? 'unauthorized' : 'unavailable';
+                this.changed();
+            });
+        }
+    }
+    Rauchmelder.NotificationsConnection = NotificationsConnection;
+    function notificationDashboard(container, state, snapshot, hass) {
+        const open = container.querySelector('details')?.open ?? true;
+        container.replaceChildren(Rauchmelder.el('h2', '', 'HA-Benachrichtigungen'), Rauchmelder.el('p', '', notificationStatusLabels[state] ?? notificationStatusLabels.unavailable));
+        if (snapshot) {
+            const enabled = snapshot.config.enabled;
+            const count = snapshot.active_rules ?? snapshot.config.rules.filter(rule => rule.enabled).length;
+            const ruleLabel = count === 1 ? '1 aktivierte Regel' : count + ' aktivierte Regeln';
+            container.append(Rauchmelder.el('small', '', ruleLabel + ' · ' + (enabled ? 'installationsweit aktiviert' : 'installationsweit deaktiviert')));
+        }
+        const history = snapshot?.history ?? [];
+        if (!history.length) {
+            container.append(Rauchmelder.el('p', 'hint', 'Noch keine Benachrichtigungsereignisse.'));
+            return;
+        }
+        const details = Rauchmelder.el('details', 'notification-history');
+        details.open = open;
+        details.append(Rauchmelder.el('summary', '', 'Letzte Benachrichtigungen'));
+        const label = (id) => {
+            const name = hass?.entities?.[id]?.name ?? hass?.entities?.[id]?.original_name ?? hass?.states[id]?.attributes.friendly_name;
+            return typeof name === 'string' && name ? name : id;
+        };
+        for (const entry of history.slice(0, 32)) {
+            const item = Rauchmelder.el('div', 'relay-event');
+            const heading = Rauchmelder.el('strong', '', (notificationEventLabels[entry.event_type] ?? entry.event_type) + ' · ' +
+                (notificationResultLabels[entry.status] ?? 'Status unbekannt'));
+            const when = Number.isNaN(Date.parse(entry.occurred_at)) ? entry.occurred_at :
+                new Date(entry.occurred_at).toLocaleString('de-DE');
+            item.append(heading, Rauchmelder.el('p', '', (entry.source_name || label(entry.source_entity)) + ' · ' + when));
+            if (entry.target)
+                item.append(Rauchmelder.el('p', '', 'Ziel: ' + label(entry.target)));
+            else if (entry.status === 'pending')
+                item.append(Rauchmelder.el('p', 'hint', 'Warte auf Rückmeldung der Blueprint-Automation.'));
+            if (entry.reported_at) {
+                const reported = Number.isNaN(Date.parse(entry.reported_at)) ? entry.reported_at : new Date(entry.reported_at).toLocaleString('de-DE');
+                item.append(Rauchmelder.el('small', '', 'Notify-Rückmeldung: ' + reported));
+            }
+            item.append(Rauchmelder.el('small', '', 'Quellzustand: ' + entry.source_state));
+            details.append(item);
+        }
+        container.append(details, Rauchmelder.el('small', '', 'Erfolg bestätigt nur die erfolgreiche Ausführung des HA-Notify-Serviceaufrufs, nicht den tatsächlichen Empfang oder das Lesen auf dem Endgerät.'));
+    }
+    Rauchmelder.notificationDashboard = notificationDashboard;
 })(Rauchmelder || (Rauchmelder = {}));
 
 "use strict";
@@ -2851,7 +3000,7 @@ var Rauchmelder;
             const visual = this.section('visual-test', 'Visueller Statustest', this.visualTest());
             const panel = this.c.alarm_panel || '';
             const alarm = this.section('alarm', 'Alarm und Sirene', this.check('Manuelle Sirenenbefehle erlauben', 'controls', this.c.controls, v => { this.c.controls = v; this.save(); }), this.picker('Alarmzentrale (optional)', 'alarm_panel', panel, panel, () => Object.keys(this.ha?.states || {}).filter(id => Rauchmelder.entityId(id, 'alarm_control_panel')).map(id => this.entityChoice(id)), v => { this.c.alarm_panel = v || undefined; this.save(); }), this.check('Alarmanlagenbereich anzeigen', 'show_alarm_panel', this.c.show_alarm_panel, v => { this.c.show_alarm_panel = v; this.save(); }), this.check('Bedienung der Alarmzentrale über Home Assistant erlauben', 'panel_controls', this.c.panel_controls, v => { this.c.panel_controls = v; this.save(); }), ...this.c.devices.map(device => this.check(device.name + ' in Sammelbefehle einbeziehen', 'group-enabled', device.group_enabled !== false, v => { device.group_enabled = v; this.save(); })));
-            const notifications = this.section('notifications', 'HA-Benachrichtigungen', this.notificationsEditor.mount());
+            const notifications = this.section('notifications', 'HA-Benachrichtigungen', this.check('Benachrichtigungsstatus auf dieser Karte anzeigen', 'show_notifications', this.c.show_notifications, value => { this.c.show_notifications = value; this.save(); }), this.notificationsEditor.mount());
             const relay = this.section('relay', 'Automatische Alarmvernetzung', this.check('Vernetzungsstatus auf dieser Karte anzeigen', 'show_relay', this.c.show_relay, value => { this.c.show_relay = value; this.save(); }), this.relayEditor.mount());
             form.append(devices, general, desktop, mobile, this.positions(), thresholds, alarm, notifications, relay, visual);
             const previousForm = this.root.querySelector('.form');
@@ -2921,6 +3070,8 @@ var Rauchmelder;
         previewLifetimeGrade = 'unknown';
         relay = new Rauchmelder.RelayConnection(() => this.renderRelay());
         relayView;
+        notifications = new Rauchmelder.NotificationsConnection(() => this.renderNotifications());
+        notificationsView;
         relayMessage = '';
         resetting = false;
         connectionEpoch = 0;
@@ -2956,6 +3107,7 @@ var Rauchmelder;
             if (this.isConnected) {
                 this.loadRegistry();
                 this.connectRelay();
+                this.connectNotifications();
             }
         }
         setVisualPreview(states, panel, air = 'unknown', battery, relay, lifetime = 'unknown') {
@@ -2975,6 +3127,7 @@ var Rauchmelder;
                 this.timer = undefined;
                 this._h = undefined;
                 this.relay.disconnect();
+                this.notifications.disconnect();
                 this.registry.reset();
                 this.requests.clear();
                 this.build();
@@ -2997,6 +3150,7 @@ var Rauchmelder;
             if (this.isConnected) {
                 this.loadRegistry();
                 this.connectRelay();
+                this.connectNotifications();
                 this.refresh();
             }
         }
@@ -3005,6 +3159,17 @@ var Rauchmelder;
                 this.relay.connect(this._h);
             else
                 this.relay.disconnect();
+        }
+        connectNotifications() {
+            if (!this.preview && this.c.show_notifications)
+                this.notifications.connect(this._h);
+            else
+                this.notifications.disconnect();
+        }
+        renderNotifications() {
+            if (!this.notificationsView)
+                return;
+            Rauchmelder.notificationDashboard(this.notificationsView, this.notifications.state, this.notifications.snapshot, this._h);
         }
         renderRelay() {
             if (!this.relayView)
@@ -3046,6 +3211,7 @@ var Rauchmelder;
                 this.build();
             this.loadRegistry();
             this.connectRelay();
+            this.connectNotifications();
             this.refresh(true);
             if (!this.preview)
                 this.timer = setInterval(() => this.refresh(true), 30000);
@@ -3056,6 +3222,7 @@ var Rauchmelder;
             this.connectionEpoch++;
             this.registry.reset();
             this.relay.disconnect();
+            this.notifications.disconnect();
             this.requests.clear();
             this.inputs.length = 0;
         }
@@ -3996,6 +4163,11 @@ var Rauchmelder;
             if (this.relayView) {
                 card.append(this.relayView);
                 this.renderRelay();
+            }
+            this.notificationsView = c.show_notifications && !this.preview ? Rauchmelder.el('section', 'panel notification-dashboard') : undefined;
+            if (this.notificationsView) {
+                card.append(this.notificationsView);
+                this.renderNotifications();
             }
             this.root.replaceChildren(style, card, this.dialogs);
             this.refresh(true);

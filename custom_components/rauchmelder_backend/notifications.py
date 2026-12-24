@@ -1,12 +1,14 @@
 """Independent Home Assistant alarm notifications, separate from forwarding rules."""
 import asyncio
 import logging
+from collections import deque
 from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 from homeassistant.helpers import entity_registry as er
 
 from .alarm_rules import DEVICE, identifier, registry_device
@@ -15,6 +17,9 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 EVENT_NAME = DOMAIN + "_notification"
+RESULT_EVENT_NAME = DOMAIN + "_notification_result"
+HISTORY_LIMIT = 32
+RESULT_TIMEOUT = 60
 KINDS = {
     "smoke": ("smoke", "on"),
     "pre_alarm": ("siren", "pre_alarm"),
@@ -44,6 +49,7 @@ SETTINGS = vol.Schema({
     vol.Required("enabled"): bool,
     vol.Required("rules"): vol.All([RULE], vol.Length(max=256)),
 })
+HISTORY_STATUSES = {"pending", "sent", "unconfirmed"}
 
 
 def source_entity(rule):
@@ -78,6 +84,21 @@ def validate(hass, raw, registry=True):
     return config
 
 
+def _valid_history_item(item):
+    if not isinstance(item, dict):
+        return False
+    return (
+        isinstance(item.get("event_id"), str) and len(item["event_id"]) == 32
+        and item.get("event_type") in KINDS
+        and isinstance(item.get("source_entity"), str)
+        and isinstance(item.get("source_name"), str)
+        and isinstance(item.get("occurred_at"), str)
+        and item.get("status") in HISTORY_STATUSES
+        and (item.get("target") is None or isinstance(item.get("target"), str))
+        and (item.get("reported_at") is None or isinstance(item.get("reported_at"), str))
+    )
+
+
 class NotificationStore(Store):
     """Treat a failed HA Store write as a failed configuration save."""
 
@@ -93,7 +114,7 @@ class NotificationStore(Store):
 
 
 class Notifications:
-    """Owns its config, persistence and listeners; never changes forwarding config."""
+    """Owns its config, persistence, history and listeners; never changes forwarding config."""
 
     def __init__(self, hass, reservations):
         self.hass = hass
@@ -103,6 +124,8 @@ class Notifications:
         self.revision = uuid4().hex
         self.listeners = []
         self.subscribers = set()
+        self.history = deque(maxlen=HISTORY_LIMIT)
+        self.pending_handles = {}
         self.closed = False
         self.loaded = False
         self.activated = False
@@ -129,7 +152,23 @@ class Notifications:
         try:
             raw = await self.store.async_load()
             if raw is not None:
-                self.config = validate(self.hass, raw, registry=False)
+                # The first notification release stored the config object directly.
+                # Accept that legacy shape as well as the current config/history envelope.
+                if isinstance(raw, dict) and "config" in raw:
+                    config_raw = raw["config"]
+                    history_raw = raw.get("history", [])
+                else:
+                    config_raw, history_raw = raw, []
+                self.config = validate(self.hass, config_raw, registry=False)
+                if isinstance(history_raw, list):
+                    for item in history_raw[-HISTORY_LIMIT:]:
+                        if _valid_history_item(item):
+                            restored = dict(item)
+                            # A pending action cannot be proven to have completed
+                            # after Home Assistant restarts.
+                            if restored["status"] == "pending":
+                                restored["status"] = "unconfirmed"
+                            self.history.append(restored)
         except Exception:
             self.load_error = True
             _LOGGER.exception("Unable to initialize the independent notification subsystem")
@@ -147,6 +186,12 @@ class Notifications:
             self.listen()
         self.publish()
 
+    def _stored_data(self, config=None):
+        return {
+            "config": config if config is not None else self.config,
+            "history": list(self.history),
+        }
+
     async def save(self, raw, revision):
         async with self.lock:
             if self.closed or not self.loaded:
@@ -154,7 +199,7 @@ class Notifications:
             if revision != self.revision:
                 raise ValueError("revision conflict")
             config = validate(self.hass, raw)
-            await self.store.async_save(config)
+            await self.store.async_save(self._stored_data(config))
             self.config = config
             self.load_error = False
             self.revision = uuid4().hex
@@ -162,13 +207,34 @@ class Notifications:
             self.publish()
             return self.snapshot()
 
+    async def persist_history(self):
+        async with self.lock:
+            if self.closed or not self.loaded or self.load_error:
+                return
+            try:
+                await self.store.async_save(self._stored_data())
+            except Exception:
+                # A history write failure must not disable state listeners or
+                # change the independent forwarding runtime.
+                _LOGGER.exception("Unable to persist notification history")
+
+    def _schedule_history_save(self):
+        if not self.closed and self.loaded:
+            self.hass.async_create_task(
+                self.persist_history(), "rauchmelder_backend notification history", eager_start=False
+            )
+
     @callback
     def listen(self):
         for unsubscribe in self.listeners:
             unsubscribe()
         self.listeners.clear()
-        if (self.closed or not self.loaded or not self.activated or self.load_error or
-                not self.config["enabled"]):
+        if self.closed or not self.loaded or not self.activated or self.load_error:
+            return
+        # Result callbacks are independent of the notification master switch:
+        # an already-started automation may finish after the switch is disabled.
+        self.listeners.append(self.hass.bus.async_listen(RESULT_EVENT_NAME, self.receive_result))
+        if not self.config["enabled"]:
             return
         entities = {source_entity(rule) for rule in self.config["rules"] if rule["enabled"]}
         if entities:
@@ -215,17 +281,69 @@ class Notifications:
             if key in emitted:
                 continue
             emitted.add(key)
+            event_id = uuid4().hex
             friendly = new.attributes.get("friendly_name") or new.entity_id
             device_name = source.get("device") if isinstance(source, dict) else None
-            self.hass.bus.async_fire(EVENT_NAME, {
-                "event_id": uuid4().hex,
+            occurred_at = new.last_changed.isoformat()
+            record = {
+                "event_id": event_id,
                 "event_type": kind,
                 "source_entity": new.entity_id,
                 "source_name": friendly,
                 "source_device": device_name,
                 "source_state": new.state,
-                "occurred_at": new.last_changed.isoformat(),
+                "occurred_at": occurred_at,
+                "status": "pending",
+                "target": None,
+                "reported_at": None,
+            }
+            self.history.appendleft(record)
+            handle = self.hass.loop.call_later(RESULT_TIMEOUT, self.expire_result, event_id)
+            self.pending_handles[event_id] = handle
+            self.hass.bus.async_fire(EVENT_NAME, {
+                "event_id": event_id,
+                "event_type": kind,
+                "source_entity": new.entity_id,
+                "source_name": friendly,
+                "source_device": device_name,
+                "source_state": new.state,
+                "occurred_at": occurred_at,
             })
+            self._schedule_history_save()
+            self.publish()
+
+    @callback
+    def receive_result(self, event):
+        if self.closed:
+            return
+        data = event.data
+        event_id = data.get("event_id")
+        if not isinstance(event_id, str):
+            return
+        record = next((item for item in self.history if item["event_id"] == event_id), None)
+        if record is None or record["status"] == "sent" or data.get("outcome") != "sent":
+            return
+        target = data.get("target")
+        if not isinstance(target, str) or not target or len(target) > 255:
+            target = "Notify-Dienst"
+        record["status"] = "sent"
+        record["target"] = target
+        record["reported_at"] = dt_util.utcnow().isoformat()
+        handle = self.pending_handles.pop(event_id, None)
+        if handle:
+            handle.cancel()
+        self._schedule_history_save()
+        self.publish()
+
+    @callback
+    def expire_result(self, event_id):
+        self.pending_handles.pop(event_id, None)
+        record = next((item for item in self.history if item["event_id"] == event_id), None)
+        if record is None or record["status"] != "pending":
+            return
+        record["status"] = "unconfirmed"
+        self._schedule_history_save()
+        self.publish()
 
     def snapshot(self):
         invalid = any(rule["enabled"] and not valid_source(self.hass, rule) for rule in self.config["rules"])
@@ -237,8 +355,14 @@ class Notifications:
             status = "configuration_error"
         else:
             status = "active" if self.config["enabled"] else "disabled"
-        return {"revision": self.revision, "config": self.config, "status": status,
-                "initialized": self.loaded and self.activated and not self.load_error}
+        return {
+            "revision": self.revision,
+            "config": self.config,
+            "status": status,
+            "initialized": self.loaded and self.activated and not self.load_error,
+            "active_rules": sum(1 for rule in self.config["rules"] if rule["enabled"]),
+            "history": list(self.history),
+        }
 
     @callback
     def publish(self):
@@ -251,6 +375,9 @@ class Notifications:
         self.listen()
         self.publish()
         self.subscribers.clear()
+        for handle in self.pending_handles.values():
+            handle.cancel()
+        self.pending_handles.clear()
         task = self.load_task
         if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()

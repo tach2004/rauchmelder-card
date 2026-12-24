@@ -48,17 +48,29 @@ Erkannte manuelle Sirenentests werden von der Vernetzung nicht weitergeleitet. A
 
 ## Unabhängige HA-Benachrichtigungen
 
-Die Benachrichtigungen sind ein eigenständiger Backend-Bereich und benötigen **keine aktive Alarmvernetzung**. Ihre Regeln, ihr Hauptschalter und ihre Speicherung sind von der Weiterleitung getrennt. Eine Rauchbenachrichtigung kann daher auch dann ausgelöst werden, wenn keine Rauch-Weiterleitungsregel existiert.
+Die Benachrichtigungen sind ein eigenständiger Backend-Bereich und benötigen **keine aktive Alarmvernetzung**. Ihre Regeln, ihr Hauptschalter, die Speicherung und der Ereignisverlauf sind von der Weiterleitung getrennt. Eine Rauchbenachrichtigung kann daher auch dann ausgelöst werden, wenn keine Rauch-Weiterleitungsregel existiert.
 
 1. Installiere und lade das Rauchmelder-Backend wie oben beschrieben.
-2. Öffne den Karteneditor und den neuen Bereich **HA-Benachrichtigungen**.
-3. Aktiviere den eigenen Hauptschalter, lege Regeln für Quellmelder und Ereignisse an und speichere sie. Jede Regel ist zunächst deaktiviert.
-4. Importiere `blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml` in Home Assistant unter **Einstellungen → Automatisierungen & Szenen → Blueprints**.
-5. Erstelle aus dem Blueprint eine Automation und wähle den gewünschten `notify.`-Dienst. Die Automation erzeugt eine persistente HA-Benachrichtigung und sendet zusätzlich eine Nachricht über den gewählten Dienst.
+2. Öffne den Karteneditor und den Bereich **HA-Benachrichtigungen**. Aktiviere den installationsweiten Hauptschalter, lege Regeln für Quellmelder und Ereignisse an und speichere sie. Jede neue Regel ist zunächst deaktiviert.
+3. Importiere `blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml` in Home Assistant unter **Einstellungen → Automatisierungen & Szenen → Blueprints** und erstelle daraus eine Automation.
+4. Wähle im Blueprint entweder eine **Notify-Entität** (für normale Benachrichtigungen) oder den **klassischen Mobile-App-Dienst**. Wenn beides eingetragen ist, hat die Notify-Entität Vorrang. Bestehende Automationen, die bisher `notify_service` verwendet haben, bleiben kompatibel.
+5. Lege einen **Titel** fest. Das ist nur die Überschrift. Der Nachrichtentext wird automatisch aus Meldername und Ereignis gebildet, zum Beispiel „Rauchmelder Flur DG meldet Feueralarm“.
 
-Unterstützt werden **Rauch erkannt**, **Voralarm**, **Feueralarm**, **Einbruchalarm** und **Alarmanlage ausgelöst**. Voralarm und Feueralarm sind getrennte Ereignisse. Eine spätere Eskalation kann daher eine weitere Benachrichtigung auslösen. Aktive Alarmzustände werden auch gemeldet, wenn ein Melder nach `unknown`/`unavailable` oder einem Selbsttest den Alarmzustand zurückmeldet. Bekannte Reservierungen für Sirenenbefehle unterdrücken Weiterleitungsechos; reine MQTT-Statusabfragen unterdrücken keine echten Alarme. Eine globale Unsicherheit des Weiterleitungsjournals unterdrückt keine unabhängigen Benachrichtigungsquellen. Die Weiterleitungsregeln und ihre Prioritätslogik werden dafür nicht verändert. Das Laden des Benachrichtigungs-Stores läuft parallel zum Start der Alarmvernetzung; ein Fehler dort blockiert deren Start nicht. Der Editor zeigt an, ob das Benachrichtigungsbackend initialisiert wurde, aktiv oder deaktiviert ist oder einen Fehler meldet.
+Für normale Nachrichten ist die Auswahl einer Notify-Entität der bevorzugte Weg. Die erweiterten iOS-Push-Daten werden dagegen über den klassischen Dienst `notify.mobile_app_…` übergeben. Dort kannst du die Unterbrechungsstufe festlegen:
 
-Die Ereignisse werden lokal als `rauchmelder_backend_notification` auf dem Home-Assistant-Event-Bus veröffentlicht. Die Nutzdaten enthalten Ereignistyp, Quell-Entität, Quellname, Quellgerät und Zeitstempel. Das Backend selbst überträgt keine Daten an externe Dienste. Die von dir eingerichtete Automation übergibt den Nachrichtentext an den ausgewählten Notify-Dienst; dessen Datenschutz und Übertragungsweg hängen von diesem Dienst ab.
+- **Standard:** normale Zustellung.
+- **Passiv:** ohne aktive Unterbrechung.
+- **Aktiv:** normale aktive Benachrichtigung.
+- **Zeitkritisch:** kann einen Fokus-Modus durchbrechen, sofern iOS dies für Home Assistant und den jeweiligen Fokus erlaubt.
+- **Kritisch:** kann Fokus und Stummmodus übergehen. Dafür muss Home Assistant auf dem iPhone die Berechtigung für kritische Hinweise besitzen.
+
+Die iOS-Stufen werden nur beim klassischen Mobile-App-Dienst übergeben. Die Notify-Entität unterstützt den normalen Titel und Nachrichtentext, aber nicht diese integrationsspezifischen Push-Daten. Die tatsächliche Anzeige hängt zusätzlich von den iOS-Mitteilungs- und Fokus-Einstellungen ab.
+
+Unterstützt werden **Rauch erkannt**, **Voralarm**, **Feueralarm**, **Einbruchalarm** und **Alarmanlage ausgelöst**. Voralarm und Feueralarm sind getrennte Ereignisse. Eine spätere Eskalation kann daher eine weitere Benachrichtigung auslösen. Aktive Alarmzustände werden auch gemeldet, wenn ein Melder nach `unknown`/`unavailable` oder einem Selbsttest den Alarmzustand zurückmeldet. Bekannte Reservierungen für Sirenenbefehle unterdrücken Weiterleitungsechos; reine MQTT-Statusabfragen unterdrücken keine echten Alarme. Die Weiterleitungsregeln, Reservierungen und Prioritätslogik werden dafür nicht verändert.
+
+Im unteren Kartenbereich erscheint **HA-Benachrichtigungen** mit eigenem Betriebsstatus, aktiver Regelanzahl und dem Verlauf der letzten 32 Ereignisse. Die Anzeige lässt sich im Karteneditor unter **HA-Benachrichtigungen → Benachrichtigungsstatus auf dieser Karte anzeigen** unabhängig von der Alarmvernetzung ausblenden. Der Verlauf wird installationsweit im lokalen Backend-Store gespeichert; dafür ist keine zusätzliche HA-Entität erforderlich.
+
+Für jedes Ereignis wartet das Backend auf eine Rückmeldung der Blueprint-Automation. Erst nachdem der ausgewählte Notify-Service-Aufruf erfolgreich zurückgekehrt ist, wird der Eintrag als **Notify-Service erfolgreich ausgeführt** markiert. Fehlt die Rückmeldung, wird der Eintrag nach 60 Sekunden als **nicht bestätigt** angezeigt. Nach einem Home-Assistant-Neustart werden noch offene Vorgänge ebenfalls als nicht bestätigt geführt. Das ist ausdrücklich keine Bestätigung, dass die Push-Nachricht auf dem iPhone angekommen, angezeigt oder gelesen wurde. Das Backend selbst überträgt keine Daten an externe Dienste; der Übertragungsweg hängt vom gewählten Notify-Dienst ab.
 
 ## Einrichtung
 

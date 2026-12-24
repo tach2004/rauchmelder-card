@@ -831,7 +831,9 @@ namespace Rauchmelder {
           v=>{this.c.panel_controls=v;this.save();}),
         ...this.c.devices.map(device=>this.check(device.name + ' in Sammelbefehle einbeziehen','group-enabled',
           device.group_enabled !== false,v=>{device.group_enabled=v;this.save();})));
-      const notifications = this.section('notifications','HA-Benachrichtigungen',this.notificationsEditor.mount());
+      const notifications = this.section('notifications','HA-Benachrichtigungen',
+        this.check('Benachrichtigungsstatus auf dieser Karte anzeigen','show_notifications',this.c.show_notifications,
+          value=>{this.c.show_notifications=value;this.save();}),this.notificationsEditor.mount());
       const relay = this.section('relay','Automatische Alarmvernetzung',
         this.check('Vernetzungsstatus auf dieser Karte anzeigen','show_relay',this.c.show_relay,
           value=>{this.c.show_relay=value;this.save();}),this.relayEditor.mount());

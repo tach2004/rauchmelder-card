@@ -27,7 +27,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
 
 from custom_components.rauchmelder_backend import DOMAIN, coordinator, reservations, websocket_api as api
-from custom_components.rauchmelder_backend.notifications import NotificationStore
+from custom_components.rauchmelder_backend.notifications import NotificationStore, RESULT_EVENT_NAME
 
 
 class Connection:
@@ -927,6 +927,127 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([item["source_entity"] for item in received], [self.devices[1]["siren"]])
 
+    async def test_notification_pending_history_recovers_as_unconfirmed_after_config_entry_reload(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        config = {"enabled": True, "rules": [
+            {"id": "notify_smoke_reload", "event": "smoke", "source": self.devices[0], "enabled": True},
+        ]}
+        await notifications.save(config, notifications.revision)
+        self.report(0, "smoke", "on")
+        await self.settle()
+
+        pending = notifications.snapshot()["history"][0]
+        self.assertEqual(pending["status"], "pending")
+        stored = await notifications.store.async_load()
+        self.assertEqual(stored["history"][0]["event_id"], pending["event_id"])
+        self.assertEqual(stored["history"][0]["status"], "pending")
+
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        self.engine = self.entry.runtime_data
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        if notifications.load_task is not None:
+            await notifications.load_task
+        self.notifications = notifications
+
+        recovered = notifications.snapshot()["history"][0]
+        self.assertEqual(recovered["event_id"], pending["event_id"])
+        self.assertEqual(recovered["status"], "unconfirmed")
+        self.assertFalse(notifications.pending_handles)
+        self.assertFalse(any(item["status"] == "pending" for item in notifications.snapshot()["history"]))
+
+    async def test_notification_store_loads_legacy_014_config_and_migrates_on_save(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        legacy_config = {"enabled": True, "rules": [
+            {"id": "notify_smoke_legacy", "event": "smoke", "source": self.devices[0], "enabled": True},
+        ]}
+        # Write the exact pre-history storage shape, then let a fresh
+        # integration instance load it through Home Assistant's real Store.
+        await notifications.store.async_save(legacy_config)
+        self.assertEqual(await notifications.store.async_load(), legacy_config)
+
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        self.engine = self.entry.runtime_data
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        if notifications.load_task is not None:
+            await notifications.load_task
+        self.notifications = notifications
+
+        restored = notifications.snapshot()
+        self.assertEqual(restored["status"], "active")
+        self.assertEqual(restored["config"], legacy_config)
+
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification",
+                                   lambda event: received.append(event.data))
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0]["event_type"], "smoke")
+
+        # A normal save migrates the legacy shape to the current envelope.
+        await notifications.save(legacy_config, notifications.revision)
+        migrated = await notifications.store.async_load()
+        self.assertEqual(migrated["config"], legacy_config)
+        self.assertIsInstance(migrated["history"], list)
+        self.assertEqual(migrated["history"][0]["event_id"], received[0]["event_id"])
+
+    async def test_notification_history_tracks_success_timeout_and_survives_reload(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_smoke_a", "event": "smoke", "source": self.devices[0], "enabled": True},
+        ]}, notifications.revision)
+
+        self.report(0, "smoke", "on")
+        await self.settle()
+        pending = notifications.snapshot()["history"][0]
+        self.assertEqual(pending["status"], "pending")
+        self.assertEqual(pending["event_type"], "smoke")
+
+        self.hass.bus.async_fire(RESULT_EVENT_NAME, {
+            "event_id": pending["event_id"], "outcome": "sent", "target": "notify.demo_phone",
+        })
+        await self.settle()
+        sent = notifications.snapshot()["history"][0]
+        self.assertEqual(sent["status"], "sent")
+        self.assertEqual(sent["target"], "notify.demo_phone")
+        self.assertIsNotNone(sent["reported_at"])
+
+        self.report(0, "smoke", "off")
+        await self.settle()
+        self.report(0, "smoke", "on")
+        await self.settle()
+        unconfirmed_id = notifications.snapshot()["history"][0]["event_id"]
+        notifications.expire_result(unconfirmed_id)
+        await self.settle()
+        self.assertEqual(notifications.snapshot()["history"][0]["status"], "unconfirmed")
+        self.hass.bus.async_fire(RESULT_EVENT_NAME, {
+            "event_id": unconfirmed_id, "outcome": "sent", "target": "notify.demo_late",
+        })
+        await self.settle()
+        self.assertEqual(notifications.snapshot()["history"][0]["status"], "sent")
+        self.assertEqual(notifications.snapshot()["history"][0]["target"], "notify.demo_late")
+
+        self.report(0, "smoke", "off")
+        await self.settle()
+        self.report(0, "smoke", "on")
+        await self.settle()
+        persisted_unconfirmed = notifications.snapshot()["history"][0]["event_id"]
+        notifications.expire_result(persisted_unconfirmed)
+        await self.settle()
+        self.assertEqual(notifications.snapshot()["history"][0]["status"], "unconfirmed")
+
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        self.engine = self.entry.runtime_data
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        if notifications.load_task is not None:
+            await notifications.load_task
+        self.notifications = notifications
+        history = notifications.snapshot()["history"]
+        self.assertEqual([item["status"] for item in history[:3]], ["unconfirmed", "sent", "sent"])
+        self.assertEqual(history[1]["target"], "notify.demo_late")
+        self.assertEqual(history[2]["target"], "notify.demo_phone")
+        self.assertFalse(any(item["status"] == "pending" for item in history))
+
     async def test_notification_store_failure_preserves_config_and_config_survives_reload(self):
         notifications = self.hass.data[DOMAIN + "_notifications"]
         received = []
@@ -971,7 +1092,8 @@ class MarketplaceTests(unittest.TestCase):
             "alias": "Demo Rauchmelder Benachrichtigung",
             "use_blueprint": {
                 "path": "rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml",
-                "input": {"notify_service": "notify.demo_device", "title": "Demo Alarm"},
+                "input": {"notify_service": "notify.demo_device", "title": "Demo Alarm",
+                          "ios_interruption_level": "time-sensitive"},
             },
         }
         inputs = BlueprintInputs(blueprint, config)
@@ -983,7 +1105,30 @@ class MarketplaceTests(unittest.TestCase):
         self.assertEqual(validated["mode"], "parallel")
         actions = str(validated["actions"])
         self.assertIn("persistent_notification.create", actions)
-        self.assertIn("notify.demo_device", actions)
+        blueprint_variables = validated["actions"][0]["variables"].variables
+        self.assertEqual(blueprint_variables["selected_notify_service"], "notify.demo_device")
+        self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
+        self.assertIn("interruption-level", actions)
+        self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
+        self.assertIn("rauchmelder_backend_notification_result", actions)
+
+        entity_config = {
+            "id": "demo_notification_entity_blueprint",
+            "alias": "Demo Rauchmelder Notify-Entität",
+            "use_blueprint": {
+                "path": "rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml",
+                "input": {"notify_entity": "notify.demo_entity", "title": "Demo Entity Alarm"},
+            },
+        }
+        entity_inputs = BlueprintInputs(blueprint, entity_config)
+        entity_inputs.validate()
+        entity_generated = entity_inputs.async_substitute()
+        entity_validated = PLATFORM_SCHEMA(entity_generated)
+        entity_actions = str(entity_validated["actions"])
+        self.assertIn("notify.send_message", entity_actions)
+        entity_variables = entity_validated["actions"][0]["variables"].variables
+        self.assertEqual(entity_variables["selected_notify_entity"], "notify.demo_entity")
+        self.assertIn("rauchmelder_backend_notification_result", entity_actions)
 
     def test_dashboard_release_assets_and_source_tree_fallback(self):
         # Exercise the actual installed Core downloader method with local GitHub fixtures.
