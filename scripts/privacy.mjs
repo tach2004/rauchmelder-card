@@ -151,7 +151,8 @@ function inspectHistory() {
       object = /^object ([0-9a-f]+)$/m.exec(header)[1];
     }
   }
-  const commits = git(['rev-list', '--all', 'HEAD']).toString().trim().split('\n');
+  // Scan the full ancestry of the checked-out commit, not unrelated fetched branches.
+  const commits = git(['rev-list', 'HEAD']).toString().trim().split('\n');
   const scanned = new Set();
   for (const sha of commits) {
     const [author, authorEmail, committer, committerEmail, message] = git([
