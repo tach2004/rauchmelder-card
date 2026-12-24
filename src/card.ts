@@ -40,6 +40,8 @@ namespace Rauchmelder {
     private previewLifetimeGrade: LifetimeGrade = 'unknown';
     private relay = new RelayConnection(()=>this.renderRelay());
     private relayView?: HTMLElement;
+    private notifications = new NotificationsConnection(()=>this.renderNotifications());
+    private notificationsView?: HTMLElement;
     private relayMessage = '';
     private resetting = false;
     private connectionEpoch = 0;
@@ -80,6 +82,7 @@ namespace Rauchmelder {
       if (this.isConnected) {
         this.loadRegistry();
         this.connectRelay();
+        this.connectNotifications();
       }
     }
     setVisualPreview(states: ReadonlyMap<string, Status>, panel?: string, air: AirGrade = 'unknown', battery?: number,
@@ -100,6 +103,7 @@ namespace Rauchmelder {
         this.timer = undefined;
         this._h = undefined;
         this.relay.disconnect();
+        this.notifications.disconnect();
         this.registry.reset();
         this.requests.clear();
         this.build();
@@ -121,6 +125,7 @@ namespace Rauchmelder {
       if (this.isConnected) {
         this.loadRegistry();
         this.connectRelay();
+        this.connectNotifications();
         this.refresh();
       }
     }
@@ -128,6 +133,16 @@ namespace Rauchmelder {
     private connectRelay() {
       if (!this.preview && this.c.show_relay) this.relay.connect(this._h);
       else this.relay.disconnect();
+    }
+
+    private connectNotifications() {
+      if (!this.preview && this.c.show_notifications) this.notifications.connect(this._h);
+      else this.notifications.disconnect();
+    }
+
+    private renderNotifications() {
+      if (!this.notificationsView) return;
+      notificationDashboard(this.notificationsView,this.notifications.state,this.notifications.snapshot,this._h);
     }
 
     private renderRelay() {
@@ -167,6 +182,7 @@ namespace Rauchmelder {
       if (!this.root.childElementCount) this.build();
       this.loadRegistry();
       this.connectRelay();
+      this.connectNotifications();
       this.refresh(true);
       if (!this.preview) this.timer = setInterval(() => this.refresh(true), 30000);
     }
@@ -176,6 +192,7 @@ namespace Rauchmelder {
       this.connectionEpoch++;
       this.registry.reset();
       this.relay.disconnect();
+      this.notifications.disconnect();
       this.requests.clear();
       this.inputs.length = 0;
     }
@@ -1040,6 +1057,11 @@ namespace Rauchmelder {
       if (this.relayView) {
         card.append(this.relayView);
         this.renderRelay();
+      }
+      this.notificationsView = c.show_notifications && !this.preview ? el('section','panel notification-dashboard') : undefined;
+      if (this.notificationsView) {
+        card.append(this.notificationsView);
+        this.renderNotifications();
       }
       this.root.replaceChildren(style, card, this.dialogs);
       this.refresh(true);

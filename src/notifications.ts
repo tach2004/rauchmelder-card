@@ -1,8 +1,8 @@
 namespace Rauchmelder {
-  type NotificationKind = 'smoke'|'pre_alarm'|'fire'|'burglar'|'panel';
+  export type NotificationKind = 'smoke'|'pre_alarm'|'fire'|'burglar'|'panel';
   type NotificationDevice = {device:string; smoke:string; siren:string; alarm:string};
   type NotificationRule = {id:string; event:NotificationKind; source:string|NotificationDevice; enabled:boolean};
-  type NotificationSettings = {enabled:boolean; rules:NotificationRule[]};
+  export type NotificationSettings = {enabled:boolean; rules:NotificationRule[]};
   type NotificationSnapshot = {revision:string; config:NotificationSettings; status:string};
 
   export class NotificationsEditor {
@@ -201,5 +201,177 @@ namespace Rauchmelder {
       }),save,button('Konfiguration neu laden',()=>this.reload()));
       if(this.saving) this.view.append(el('p','hint','Speichern …'));
     }
+  }
+}
+
+
+namespace Rauchmelder {
+  export type NotificationHistoryItem = {
+    event_id:string;
+    event_type:NotificationKind;
+    source_entity:string;
+    source_name:string;
+    source_device?:string|null;
+    source_state:string;
+    occurred_at:string;
+    status:'pending'|'sent'|'unconfirmed';
+    target?:string|null;
+    reported_at?:string|null;
+  };
+  export type NotificationDashboardSnapshot = {
+    revision:string;
+    config:NotificationSettings;
+    status:string;
+    initialized:boolean;
+    active_rules:number;
+    history:NotificationHistoryItem[];
+  };
+
+  const notificationStatusLabels:Record<string,string> = {
+    active:'Betriebsbereit',
+    disabled:'Deaktiviert',
+    starting:'Initialisierung läuft',
+    configuration_error:'Konfigurationsfehler',
+    unavailable:'Backend nicht erreichbar',
+    loading:'Backend wird geladen',
+    not_installed:'Backend nicht installiert',
+    incompatible_version:'Inkompatible Backend-Version',
+    unauthorized:'Backend-Daten nur für Administratoren'
+  };
+  const notificationEventLabels:Record<NotificationKind,string> = {
+    smoke:'Rauch erkannt',
+    pre_alarm:'Voralarm',
+    fire:'Feueralarm',
+    burglar:'Einbruchalarm',
+    panel:'Alarmanlage ausgelöst'
+  };
+  const notificationResultLabels:Record<NotificationHistoryItem['status'],string> = {
+    pending:'Notify-Aufruf ausstehend',
+    sent:'Notify-Service erfolgreich ausgeführt',
+    unconfirmed:'Keine Erfolgsrückmeldung erhalten'
+  };
+
+  export class NotificationsConnection {
+    snapshot?:NotificationDashboardSnapshot;
+    state='not_installed';
+    private connection?:Hass['connection'];
+    private epoch=0;
+    private unsubscribe?:()=>void;
+    private connecting=false;
+
+    constructor(private changed:()=>void) {}
+
+    disconnect() {
+      this.epoch++;
+      this.unsubscribe?.();
+      this.unsubscribe=undefined;
+      this.connection=undefined;
+      this.connecting=false;
+      this.snapshot=undefined;
+      this.state='not_installed';
+    }
+
+    connect(hass:Hass|undefined,retry=false) {
+      const connection=hass?.connection;
+      if(!retry && connection && connection===this.connection &&
+          hass?.connected!==false && connection.connected!==false &&
+          (this.unsubscribe || this.connecting)) return;
+      if(!connection?.subscribeMessage || hass?.connected===false || connection.connected===false) {
+        const state=connection?.connected===false || hass?.connected===false?'unavailable':'not_installed';
+        if(retry || this.connection || this.state!==state) {
+          this.disconnect();
+          this.state=state;
+          this.changed();
+        }
+        return;
+      }
+      this.disconnect();
+      this.connection=connection;
+      if(hass?.user?.is_admin===false) {
+        this.state='unauthorized';
+        this.changed();
+        return;
+      }
+      const epoch=this.epoch;
+      this.connecting=true;
+      this.state='loading';
+      this.changed();
+      void connection.subscribeMessage<NotificationDashboardSnapshot>(snapshot=>{
+        if(epoch!==this.epoch) return;
+        if(!snapshot || typeof snapshot.status!=='string' || !snapshot.config ||
+            !Array.isArray(snapshot.config.rules) || !Array.isArray(snapshot.history)) {
+          this.snapshot=undefined;
+          this.state='incompatible_version';
+        } else {
+          this.snapshot=snapshot;
+          this.state=snapshot.status;
+        }
+        this.changed();
+      },{type:'rauchmelder_backend/notifications/subscribe',api:1}).then(unsubscribe=>{
+        if(epoch===this.epoch && this.connection===connection) {
+          this.unsubscribe=unsubscribe;
+          this.connecting=false;
+        } else unsubscribe();
+      }).catch(error=>{
+        if(epoch!==this.epoch) return;
+        this.unsubscribe=undefined;
+        this.connecting=false;
+        const code=(error as {code?:string}|undefined)?.code;
+        this.state=code==='unknown_command'?'not_installed':
+          code==='incompatible_version'?'incompatible_version':
+          code==='unauthorized'?'unauthorized':'unavailable';
+        this.changed();
+      });
+    }
+  }
+
+  export function notificationDashboard(
+    container:HTMLElement,
+    state:string,
+    snapshot?:NotificationDashboardSnapshot,
+    hass?:Hass
+  ) {
+    const open=container.querySelector('details')?.open??true;
+    container.replaceChildren(
+      el('h2','','HA-Benachrichtigungen'),
+      el('p','',notificationStatusLabels[state]??notificationStatusLabels.unavailable)
+    );
+    if(snapshot) {
+      const enabled=snapshot.config.enabled;
+      const count=snapshot.active_rules??snapshot.config.rules.filter(rule=>rule.enabled).length;
+      const ruleLabel=count===1?'1 aktivierte Regel':count+' aktivierte Regeln';
+      container.append(el('small','',ruleLabel+' · '+(enabled?'installationsweit aktiviert':'installationsweit deaktiviert')));
+    }
+    const history=snapshot?.history??[];
+    if(!history.length) {
+      container.append(el('p','hint','Noch keine Benachrichtigungsereignisse.'));
+      return;
+    }
+    const details=el('details','notification-history');
+    details.open=open;
+    details.append(el('summary','','Letzte Benachrichtigungen'));
+    const label=(id:string)=> {
+      const name=hass?.entities?.[id]?.name??hass?.entities?.[id]?.original_name??hass?.states[id]?.attributes.friendly_name;
+      return typeof name==='string'&&name?name:id;
+    };
+    for(const entry of history.slice(0,32)) {
+      const item=el('div','relay-event');
+      const heading=el('strong','',
+        (notificationEventLabels[entry.event_type]??entry.event_type)+' · '+
+        (notificationResultLabels[entry.status]??'Status unbekannt'));
+      const when=Number.isNaN(Date.parse(entry.occurred_at))?entry.occurred_at:
+        new Date(entry.occurred_at).toLocaleString('de-DE');
+      item.append(heading,el('p','',(entry.source_name||label(entry.source_entity))+' · '+when));
+      if(entry.target) item.append(el('p','', 'Ziel: '+label(entry.target)));
+      else if(entry.status==='pending') item.append(el('p','hint','Warte auf Rückmeldung der Blueprint-Automation.'));
+      if(entry.reported_at) {
+        const reported=Number.isNaN(Date.parse(entry.reported_at))?entry.reported_at:new Date(entry.reported_at).toLocaleString('de-DE');
+        item.append(el('small','', 'Notify-Rückmeldung: '+reported));
+      }
+      item.append(el('small','', 'Quellzustand: '+entry.source_state));
+      details.append(item);
+    }
+    container.append(details,el('small','',
+      'Erfolg bestätigt nur die erfolgreiche Ausführung des HA-Notify-Serviceaufrufs, nicht den tatsächlichen Empfang oder das Lesen auf dem Endgerät.'));
   }
 }

@@ -465,7 +465,7 @@ async function testRelayUi(page) {
   });
   assert.ok(result.disabledByDefault&&result.noWriteBeforeSave&&result.linked&&result.stale&&result.isolated&&result.hidden);
   assert.match(result.confirm,/Quelle meldet bereits Alarm/);
-  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.4 · Backend 0\.1\.0/);
+  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.5 · Backend 0\.1\.0/);
   assert.match(result.report,/Teilweise fehlgeschlagen/);
 
   await mount(page,1);
@@ -485,6 +485,56 @@ async function testRelayUi(page) {
   assert.match(compatibility.incompatible,/Inkompatible Backend-Version/);
   assert.ok(compatibility.manual);
   assert.equal(compatibility.calls,0);
+}
+
+async function testNotificationDashboard(page) {
+  await page.viewport(390,844);
+  await mount(page,1,{show_relay:false,show_notifications:true});
+  const result=await page.evaluate(async()=>{
+    const {card,hass}=window.demo.current;
+    const watchers=new Set();
+    const snapshot={
+      revision:'notify-demo',
+      status:'active',
+      initialized:true,
+      active_rules:1,
+      config:{enabled:true,rules:[{id:'notify-smoke',event:'smoke',enabled:true,source:{device:'demo'}}]},
+      history:[{
+        event_id:'e'.repeat(32),event_type:'smoke',source_entity:'binary_sensor.demo_smoke',
+        source_name:'Demo Melder',source_device:'demo',source_state:'on',
+        occurred_at:'2026-12-24T11:30:00+00:00',status:'sent',
+        target:'notify.demo_phone',reported_at:'2026-12-24T11:30:01+00:00'
+      }]
+    };
+    hass.user={is_admin:true};
+    hass.connection={connected:true,async subscribeMessage(receive,request){
+      if(request.type!=='rauchmelder_backend/notifications/subscribe'||request.api!==1)
+        throw {code:'unknown_command'};
+      watchers.add(receive);
+      receive(structuredClone(snapshot));
+      return ()=>watchers.delete(receive);
+    }};
+    card.hass=hass;
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const section=card.shadowRoot.querySelector('.notification-dashboard');
+    const active=section?.textContent??'';
+    snapshot.history[0].status='unconfirmed';
+    watchers.forEach(receive=>receive(structuredClone(snapshot)));
+    const unconfirmed=section?.textContent??'';
+    const connected=watchers.size===1;
+    card.setConfig({...window.demo.current.config,show_notifications:false});
+    const hidden=!card.shadowRoot.querySelector('.notification-dashboard');
+    return {active,unconfirmed,connected,hidden,watchers:watchers.size};
+  });
+  assert.match(result.active,/Betriebsbereit/);
+  assert.match(result.active,/1 aktivierte Regel/);
+  assert.match(result.active,/Rauch erkannt/);
+  assert.match(result.active,/Demo Melder/);
+  assert.match(result.active,/Notify-Service erfolgreich ausgeführt/);
+  assert.match(result.active,/notify.demo_phone/);
+  assert.match(result.unconfirmed,/Keine Erfolgsrückmeldung erhalten/);
+  assert.ok(result.connected&&result.hidden&&result.watchers===0,
+    'Notification dashboard must connect independently and release its subscription when hidden');
 }
 
 async function testSirenQueryAndReset(page) {
@@ -1672,6 +1722,7 @@ export async function testCard(page) {
   await testStates(page);
   await testAirPurity(page);
   await testRelayUi(page);
+  await testNotificationDashboard(page);
   await testSirenQueryAndReset(page);
   await testBatteryAndSirenReports(page);
   await testActions(page);
