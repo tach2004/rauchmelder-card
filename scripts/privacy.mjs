@@ -8,8 +8,8 @@ const git = args => execFileSync('git', args, {
   stdio: ['ignore', 'pipe', 'pipe'],
   maxBuffer: 32 * 1024 * 1024
 });
-const allow = /^(?:\.gitignore|\.gitattributes|AGENTS\.md|SPEC\.md|README\.md|LICENSE|SECURITY\.md|package(?:-lock)?\.json|tsconfig\.json|hacs\.json|src\/[a-z-]+\.ts|dist\/rauchmelder-card\.js|scripts\/[a-z-]+\.mjs|tests\/[a-z.-]+\.mjs|docs\/[a-z-]+\.md|examples\/[a-z-]+\.yaml|\.github\/workflows\/[a-z-]+\.yml)$/;
-const backendPaths = /^(?:custom_components\/rauchmelder_backend\/(?:__init__\.py|alarm_rules\.py|button\.py|config_flow\.py|const\.py|coordinator\.py|reservations\.py|storage\.py|websocket_api\.py|manifest\.json|strings\.json|translations\/(?:de|en)\.json)|scripts\/package-backend\.py|tests\/backend-ha\.py)$/;
+const allow = /^(?:\.gitignore|\.gitattributes|AGENTS\.md|SPEC\.md|README\.md|LICENSE|SECURITY\.md|package(?:-lock)?\.json|tsconfig\.json|hacs\.json|src\/[a-z-]+\.ts|blueprints\/automation\/rauchmelder_backend\/[a-z-]+\.yaml|dist\/rauchmelder-card\.js|scripts\/[a-z-]+\.mjs|tests\/[a-z.-]+\.mjs|docs\/[a-z-]+\.md|examples\/[a-z-]+\.yaml|\.github\/workflows\/[a-z-]+\.yml)$/;
+const backendPaths = /^(?:custom_components\/rauchmelder_backend\/(?:__init__\.py|alarm_rules\.py|button\.py|config_flow\.py|const\.py|coordinator\.py|notifications\.py|reservations\.py|storage\.py|websocket_api\.py|manifest\.json|strings\.json|translations\/(?:de|en)\.json)|scripts\/package-backend\.py|tests\/backend-ha\.py)$/;
 const artworkByPath = new Map(artwork.map(item => [item.path, item]));
 const screenshotPath = 'docs/dashboard.png';
 const screenshotDigest = 'e14813c56dfd7c356375aa88306a6fd9739986f47ec6041db543ed2e9c305c10';
@@ -24,7 +24,7 @@ const historicalScreenshotDigests = new Set([
 ]);
 
 function allowedPath(path) {
-  return allow.test(path) || backendPaths.test(path) || artworkByPath.has(path) || path === screenshotPath;
+  return allow.test(path) || backendPaths.test(path) || artworkByPath.has(path) || path === screenshotPath || path === 'blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml';
 }
 
 function inspectScreenshot(bytes, historical) {
@@ -76,7 +76,7 @@ function inspectFile(path, bytes, historical = false) {
   const asset = artworkByPath.get(path);
   if (asset) return verifyArtwork(asset, bytes);
   if (path === screenshotPath) return inspectScreenshot(bytes, historical);
-  if (!(allow.test(path) || backendPaths.test(path)) || bytes.includes(0)) throw new PrivacyError('Unexpected path or binary file');
+  if (!(allow.test(path) || backendPaths.test(path) || path === 'blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml') || bytes.includes(0)) throw new PrivacyError('Unexpected path or binary file');
   let text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   if (path === 'dist/rauchmelder-card.js') {
     // Remove only exact, previously reviewed image bytes from the text scan.
@@ -117,9 +117,8 @@ function gitEntries(args) {
     const separator = entry.indexOf('\t');
     const path = entry.slice(separator + 1);
     const parts = entry.slice(0, separator).split(' ');
-    if (!allowedPath(path) || !['100644', '100755'].includes(parts[0])) {
-      throw new PrivacyError('Unexpected path or file mode');
-    }
+    if (!allowedPath(path)) throw new PrivacyError('Unexpected repository path');
+    if (!['100644', '100755'].includes(parts[0])) throw new PrivacyError('Unexpected file mode');
     return { path, parts };
   });
 }
@@ -152,7 +151,8 @@ function inspectHistory() {
       object = /^object ([0-9a-f]+)$/m.exec(header)[1];
     }
   }
-  const commits = git(['rev-list', '--all', 'HEAD']).toString().trim().split('\n');
+  // Scan the full ancestry of the checked-out commit, not unrelated fetched branches.
+  const commits = git(['rev-list', 'HEAD']).toString().trim().split('\n');
   const scanned = new Set();
   for (const sha of commits) {
     const [author, authorEmail, committer, committerEmail, message] = git([

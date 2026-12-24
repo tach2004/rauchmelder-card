@@ -27,10 +27,11 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: npm run build -- --check
-      - run: git diff --quiet -- dist
       - run: npm test
       - run: node scripts/browser-test.mjs
       - run: npm audit --audit-level=low
+      - name: Verify generated distribution is committed
+        run: git diff --quiet -- dist
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 10

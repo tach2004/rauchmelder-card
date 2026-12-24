@@ -46,6 +46,20 @@ Das Backend arbeitet auch weiter, wenn die Anzeige ausgeblendet oder die Karte a
 
 Erkannte manuelle Sirenentests werden von der Vernetzung nicht weitergeleitet. Administratoren können abgeschlossene Ereignisse über **Alarmvernetzung zurücksetzen** im Dashboard oder über die gleichnamige native HA-Button-Entität freigeben. Ein bestätigter Stopp für **alle freigegebenen Melder** fordert anschließend ebenfalls eine globale Rücksetzung an. Aktive und unklare Ereignisse bleiben bis zur gemeldeten Entwarnung geschützt. Regeln und Freigaben bleiben erhalten.
 
+## Unabhängige HA-Benachrichtigungen
+
+Die Benachrichtigungen sind ein eigenständiger Backend-Bereich und benötigen **keine aktive Alarmvernetzung**. Ihre Regeln, ihr Hauptschalter und ihre Speicherung sind von der Weiterleitung getrennt. Eine Rauchbenachrichtigung kann daher auch dann ausgelöst werden, wenn keine Rauch-Weiterleitungsregel existiert.
+
+1. Installiere und lade das Rauchmelder-Backend wie oben beschrieben.
+2. Öffne den Karteneditor und den neuen Bereich **HA-Benachrichtigungen**.
+3. Aktiviere den eigenen Hauptschalter, lege Regeln für Quellmelder und Ereignisse an und speichere sie. Jede Regel ist zunächst deaktiviert.
+4. Importiere `blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml` in Home Assistant unter **Einstellungen → Automatisierungen & Szenen → Blueprints**.
+5. Erstelle aus dem Blueprint eine Automation und wähle den gewünschten `notify.`-Dienst. Die Automation erzeugt eine persistente HA-Benachrichtigung und sendet zusätzlich eine Nachricht über den gewählten Dienst.
+
+Unterstützt werden **Rauch erkannt**, **Voralarm**, **Feueralarm**, **Einbruchalarm** und **Alarmanlage ausgelöst**. Voralarm und Feueralarm sind getrennte Ereignisse. Eine spätere Eskalation kann daher eine weitere Benachrichtigung auslösen. Aktive Alarmzustände werden auch gemeldet, wenn ein Melder nach `unknown`/`unavailable` oder einem Selbsttest den Alarmzustand zurückmeldet. Bekannte Reservierungen für Sirenenbefehle unterdrücken Weiterleitungsechos; reine MQTT-Statusabfragen unterdrücken keine echten Alarme. Eine globale Unsicherheit des Weiterleitungsjournals unterdrückt keine unabhängigen Benachrichtigungsquellen. Die Weiterleitungsregeln und ihre Prioritätslogik werden dafür nicht verändert. Das Laden des Benachrichtigungs-Stores läuft parallel zum Start der Alarmvernetzung; ein Fehler dort blockiert deren Start nicht. Der Editor zeigt an, ob das Benachrichtigungsbackend initialisiert wurde, aktiv oder deaktiviert ist oder einen Fehler meldet.
+
+Die Ereignisse werden lokal als `rauchmelder_backend_notification` auf dem Home-Assistant-Event-Bus veröffentlicht. Die Nutzdaten enthalten Ereignistyp, Quell-Entität, Quellname, Quellgerät und Zeitstempel. Das Backend selbst überträgt keine Daten an externe Dienste. Die von dir eingerichtete Automation übergibt den Nachrichtentext an den ausgewählten Notify-Dienst; dessen Datenschutz und Übertragungsweg hängen von diesem Dienst ab.
+
 ## Einrichtung
 
 1. Öffne dein Dashboard im Bearbeitungsmodus und füge die **Rauchmelder Card** hinzu.

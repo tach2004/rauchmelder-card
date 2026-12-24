@@ -1342,7 +1342,7 @@ var Rauchmelder;
 "use strict";
 var Rauchmelder;
 (function (Rauchmelder) {
-    Rauchmelder.relayVersion = '0.1.3';
+    Rauchmelder.relayVersion = '0.1.4';
     const protocol = 1;
     const endpoint = 'rauchmelder_backend/';
     Rauchmelder.relayKinds = {
@@ -1744,6 +1744,247 @@ var Rauchmelder;
 "use strict";
 var Rauchmelder;
 (function (Rauchmelder) {
+    class NotificationsEditor {
+        context;
+        view;
+        snapshot;
+        draft;
+        unsubscribe;
+        connection;
+        connecting = false;
+        epoch = 0;
+        revision;
+        saving = false;
+        message = '';
+        constructor(context) {
+            this.context = context;
+        }
+        mount() {
+            this.view = Rauchmelder.el('div', 'section-body');
+            this.render();
+            return this.view;
+        }
+        connect() {
+            const hass = this.context().hass, connection = hass?.connection;
+            if (!connection?.subscribeMessage || hass?.connected === false || connection.connected === false) {
+                this.disconnect();
+                this.message = 'Home-Assistant-Verbindung nicht verfügbar.';
+                this.render();
+                return;
+            }
+            if (hass?.user?.is_admin === false) {
+                this.disconnect();
+                this.message = 'Für die Benachrichtigungseinstellungen sind Administratorrechte erforderlich.';
+                this.render();
+                return;
+            }
+            if (connection === this.connection && (this.unsubscribe || this.connecting))
+                return;
+            this.disconnect();
+            this.connection = connection;
+            const epoch = this.epoch;
+            this.connecting = true;
+            void connection.subscribeMessage(snapshot => {
+                if (epoch !== this.epoch)
+                    return;
+                this.snapshot = snapshot;
+                if (snapshot.status === 'starting' || snapshot.status === 'unavailable')
+                    this.render();
+                else if (!this.draft)
+                    this.reload();
+                else
+                    this.render();
+            }, { type: 'rauchmelder_backend/notifications/subscribe', api: 1 }).then(unsubscribe => {
+                if (epoch === this.epoch && this.connection === connection) {
+                    this.unsubscribe = unsubscribe;
+                    this.connecting = false;
+                }
+                else
+                    unsubscribe();
+            }).catch(() => {
+                if (epoch !== this.epoch)
+                    return;
+                this.unsubscribe = undefined;
+                this.connection = undefined;
+                this.connecting = false;
+                this.message = 'Backend nicht erreichbar oder keine Administratorrechte.';
+                this.render();
+            });
+        }
+        disconnect() {
+            this.epoch++;
+            this.unsubscribe?.();
+            this.unsubscribe = undefined;
+            this.connection = undefined;
+            this.connecting = false;
+            this.snapshot = undefined;
+            this.draft = undefined;
+            this.revision = undefined;
+        }
+        reload() {
+            this.draft = this.snapshot ? structuredClone(this.snapshot.config) : undefined;
+            this.revision = this.snapshot?.revision;
+            this.message = '';
+            this.render();
+        }
+        devices() {
+            const { hass, config } = this.context();
+            const result = new Map();
+            for (const device of config.devices) {
+                const smoke = device.entities.smoke, siren = device.entities.siren_state, alarm = device.entities.alarm;
+                const owner = smoke ? hass?.entities?.[smoke]?.device_id : undefined;
+                if (!owner || !smoke || !siren || !alarm)
+                    continue;
+                if (hass?.entities?.[siren]?.device_id !== owner || hass?.entities?.[alarm]?.device_id !== owner)
+                    continue;
+                result.set(owner, { device: owner, smoke, siren, alarm });
+            }
+            return result;
+        }
+        async save() {
+            const hass = this.context().hass;
+            if (!hass?.callWS || !this.snapshot || !this.draft || !this.revision || this.saving)
+                return;
+            if (this.snapshot.revision !== this.revision) {
+                this.message = 'Die Konfiguration wurde zwischenzeitlich geändert. Bitte zuerst neu laden.';
+                this.render();
+                return;
+            }
+            const submittedRevision = this.revision;
+            this.saving = true;
+            this.render();
+            try {
+                const saved = await hass.callWS({
+                    type: 'rauchmelder_backend/notifications/save', api: 1,
+                    revision: submittedRevision, config: structuredClone(this.draft)
+                });
+                // A subscription update may already contain a subsequent save. Never
+                // replace that newer snapshot with the response to this older request.
+                if (this.snapshot?.revision === submittedRevision || this.snapshot?.revision === saved.revision) {
+                    this.snapshot = saved;
+                    this.reload();
+                    this.message = 'Benachrichtigungsregeln gespeichert.';
+                }
+                else {
+                    this.message = 'Nach dem Speichern wurden weitere Änderungen erkannt. Bitte neu laden.';
+                }
+            }
+            catch (error) {
+                const code = error?.code;
+                this.message = code === 'invalid_rules' ? 'Bitte Ereignisse und Melderzuordnungen prüfen.' :
+                    code === 'conflict' ? 'Die Konfiguration wurde geändert. Bitte neu laden.' : 'Speichern fehlgeschlagen.';
+            }
+            finally {
+                this.saving = false;
+                this.render();
+            }
+        }
+        render() {
+            if (!this.view)
+                return;
+            const { hass, config } = this.context();
+            const draft = this.draft, devices = this.devices();
+            const status = this.snapshot?.status === 'active' ? 'Gestartet – Benachrichtigungen aktiv (Initialisierung erfolgreich)' :
+                this.snapshot?.status === 'disabled' ? 'Gestartet – Benachrichtigungen deaktiviert (Initialisierung erfolgreich)' :
+                    this.snapshot?.status === 'starting' ? 'Initialisierung läuft parallel zur Alarmvernetzung …' :
+                        this.snapshot?.status === 'configuration_error' ? 'Fehler: Benachrichtigungskonfiguration konnte nicht geladen werden oder ist ungültig.' :
+                            this.snapshot?.status === 'unavailable' ? 'Benachrichtigungsbackend nicht verfügbar' : 'Verbindung wird hergestellt …';
+            const changed = Boolean(draft && this.revision && this.snapshot &&
+                this.snapshot.revision !== this.revision);
+            const notice = Rauchmelder.el('p', 'hint', this.message || (changed ?
+                'Die Benachrichtigungskonfiguration wurde zwischenzeitlich geändert. Bitte neu laden.' : status));
+            notice.setAttribute('role', 'status');
+            this.view.replaceChildren(notice, Rauchmelder.button('Benachrichtigungsbackend prüfen', () => {
+                this.disconnect();
+                this.connect();
+            }));
+            if (!draft || this.snapshot?.status === 'starting' || this.snapshot?.status === 'unavailable') {
+                this.view.append(Rauchmelder.el('p', 'hint', 'Die unabhängige Benachrichtigungskonfiguration wird vom Backend geladen. Die Alarmvernetzung bleibt währenddessen separat verfügbar.'));
+                return;
+            }
+            const master = Rauchmelder.el('label', 'check'), checkbox = Rauchmelder.el('input');
+            checkbox.type = 'checkbox';
+            checkbox.checked = draft.enabled;
+            checkbox.addEventListener('change', () => { draft.enabled = checkbox.checked; });
+            master.append(checkbox, document.createTextNode('HA-Benachrichtigungen installationsweit aktivieren'));
+            this.view.append(master, Rauchmelder.el('p', 'hint', 'Unabhängig von der automatischen Alarmvernetzung. Änderungen an Weiterleitungsregeln beeinflussen diese Einstellungen nicht.'));
+            for (const rule of draft.rules) {
+                const row = Rauchmelder.el('fieldset', 'section-body');
+                row.append(Rauchmelder.el('legend', '', 'Benachrichtigungsregel'));
+                const event = Rauchmelder.el('select');
+                const events = [
+                    ['smoke', 'Rauch erkannt'], ['pre_alarm', 'Voralarm'], ['fire', 'Feueralarm'],
+                    ['burglar', 'Einbruchalarm'], ['panel', 'Alarmanlage ausgelöst']
+                ];
+                for (const [id, label] of events) {
+                    const option = Rauchmelder.el('option', '', label);
+                    option.value = id;
+                    event.append(option);
+                }
+                event.value = rule.event;
+                event.addEventListener('change', () => {
+                    const wasPanel = rule.event === 'panel';
+                    const becomesPanel = event.value === 'panel';
+                    rule.event = event.value;
+                    if (becomesPanel && !wasPanel)
+                        rule.source = config.alarm_panel || '';
+                    else if (!becomesPanel && wasPanel)
+                        rule.source = devices.values().next().value || '';
+                    this.render();
+                });
+                const eventLabel = Rauchmelder.el('label', 'field');
+                eventLabel.append(document.createTextNode('Ereignis'), event);
+                row.append(eventLabel);
+                const source = Rauchmelder.el('select');
+                const panel = rule.event === 'panel';
+                const options = panel
+                    ? (config.alarm_panel ? [[config.alarm_panel, 'Konfigurierte Alarmanlage']] : [])
+                    : [...devices].map(([id, ref]) => [id, hass?.devices?.[id]?.name_by_user || hass?.devices?.[id]?.name || ref.smoke]);
+                for (const [id, label] of options) {
+                    const option = Rauchmelder.el('option', '', label);
+                    option.value = id;
+                    source.append(option);
+                }
+                const current = typeof rule.source === 'string' ? rule.source : rule.source.device;
+                if (current && !options.some(([id]) => id === current)) {
+                    const option = Rauchmelder.el('option', '', current + ' (nicht verfügbar)');
+                    option.value = current;
+                    source.append(option);
+                }
+                source.value = current;
+                source.addEventListener('change', () => { rule.source = panel ? source.value : devices.get(source.value) || ''; });
+                const sourceLabel = Rauchmelder.el('label', 'field');
+                sourceLabel.append(document.createTextNode('Quellmelder / Alarmanlage'), source);
+                row.append(sourceLabel);
+                const enabled = Rauchmelder.el('label', 'check'), active = Rauchmelder.el('input');
+                active.type = 'checkbox';
+                active.checked = rule.enabled;
+                active.addEventListener('change', () => { rule.enabled = active.checked; });
+                enabled.append(active, document.createTextNode('Regel aktivieren'));
+                row.append(enabled);
+                row.append(Rauchmelder.button('Regel löschen', () => { draft.rules = draft.rules.filter(item => item !== rule); this.render(); }));
+                this.view.append(row);
+            }
+            const save = Rauchmelder.button('Benachrichtigungen speichern', () => void this.save());
+            save.disabled = this.saving || !this.revision || changed;
+            this.view.append(Rauchmelder.button('Neue Benachrichtigungsregel', () => {
+                const first = devices.values().next().value;
+                const panel = config.alarm_panel;
+                if (!first && !panel)
+                    return;
+                draft.rules.push({ id: crypto.randomUUID(), event: first ? 'smoke' : 'panel', source: first || panel, enabled: false });
+                this.render();
+            }), save, Rauchmelder.button('Konfiguration neu laden', () => this.reload()));
+            if (this.saving)
+                this.view.append(Rauchmelder.el('p', 'hint', 'Speichern …'));
+        }
+    }
+    Rauchmelder.NotificationsEditor = NotificationsEditor;
+})(Rauchmelder || (Rauchmelder = {}));
+
+"use strict";
+var Rauchmelder;
+(function (Rauchmelder) {
     const previewBatteries = ['100', '50', '30', '25', '20', '15', '5', '0'];
     const profileFields = Object.keys(Rauchmelder.fields);
     class Editor extends HTMLElement {
@@ -1761,6 +2002,7 @@ var Rauchmelder;
         previewAir = 'unknown';
         previewRelay = 'disabled';
         relayEditor = new Rauchmelder.RelayEditor(() => ({ hass: this.source, config: this.c }));
+        notificationsEditor = new Rauchmelder.NotificationsEditor(() => ({ hass: this.source, config: this.c }));
         previewDialog;
         dialogPreview;
         previewWindow;
@@ -1785,15 +2027,17 @@ var Rauchmelder;
             if (this.isConnected) {
                 this.loadRegistry();
                 this.relayEditor.connect();
+                this.notificationsEditor.connect();
             }
             if (!previous || previous.devices !== value.devices || previous.entities !== value.entities) {
                 this.refreshRegistryEditor();
             }
         }
-        connectedCallback() { this.loadRegistry(); this.relayEditor.connect(); this.draw(); }
+        connectedCallback() { this.loadRegistry(); this.relayEditor.connect(); this.notificationsEditor.connect(); this.draw(); }
         disconnectedCallback() {
             this.registry.reset();
             this.relayEditor.disconnect();
+            this.notificationsEditor.disconnect();
             this.closeLargePreview();
             this.previewActive = false;
             this.pendingRegistryDraw = false;
@@ -2607,8 +2851,9 @@ var Rauchmelder;
             const visual = this.section('visual-test', 'Visueller Statustest', this.visualTest());
             const panel = this.c.alarm_panel || '';
             const alarm = this.section('alarm', 'Alarm und Sirene', this.check('Manuelle Sirenenbefehle erlauben', 'controls', this.c.controls, v => { this.c.controls = v; this.save(); }), this.picker('Alarmzentrale (optional)', 'alarm_panel', panel, panel, () => Object.keys(this.ha?.states || {}).filter(id => Rauchmelder.entityId(id, 'alarm_control_panel')).map(id => this.entityChoice(id)), v => { this.c.alarm_panel = v || undefined; this.save(); }), this.check('Alarmanlagenbereich anzeigen', 'show_alarm_panel', this.c.show_alarm_panel, v => { this.c.show_alarm_panel = v; this.save(); }), this.check('Bedienung der Alarmzentrale über Home Assistant erlauben', 'panel_controls', this.c.panel_controls, v => { this.c.panel_controls = v; this.save(); }), ...this.c.devices.map(device => this.check(device.name + ' in Sammelbefehle einbeziehen', 'group-enabled', device.group_enabled !== false, v => { device.group_enabled = v; this.save(); })));
+            const notifications = this.section('notifications', 'HA-Benachrichtigungen', this.notificationsEditor.mount());
             const relay = this.section('relay', 'Automatische Alarmvernetzung', this.check('Vernetzungsstatus auf dieser Karte anzeigen', 'show_relay', this.c.show_relay, value => { this.c.show_relay = value; this.save(); }), this.relayEditor.mount());
-            form.append(devices, general, desktop, mobile, this.positions(), thresholds, alarm, relay, visual);
+            form.append(devices, general, desktop, mobile, this.positions(), thresholds, alarm, notifications, relay, visual);
             const previousForm = this.root.querySelector('.form');
             if (previousForm)
                 previousForm.replaceWith(form);

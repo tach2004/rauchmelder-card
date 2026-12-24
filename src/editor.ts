@@ -19,6 +19,7 @@ namespace Rauchmelder {
     private previewAir: AirGrade = 'unknown';
     private previewRelay: RelayExample = 'disabled';
     private relayEditor = new RelayEditor(()=>({hass:this.source,config:this.c}));
+    private notificationsEditor = new NotificationsEditor(()=>({hass:this.source,config:this.c}));
     private previewDialog?: HTMLDialogElement;
     private dialogPreview?: Card;
     private previewWindow?: Window;
@@ -41,16 +42,17 @@ namespace Rauchmelder {
     set hass(value: Hass) {
       const previous = this.ha;
       this.ha = value;
-      if (this.isConnected) { this.loadRegistry(); this.relayEditor.connect(); }
+      if (this.isConnected) { this.loadRegistry(); this.relayEditor.connect(); this.notificationsEditor.connect(); }
       if (!previous || previous.devices !== value.devices || previous.entities !== value.entities) {
         this.refreshRegistryEditor();
       }
     }
 
-    connectedCallback() { this.loadRegistry(); this.relayEditor.connect(); this.draw(); }
+    connectedCallback() { this.loadRegistry(); this.relayEditor.connect(); this.notificationsEditor.connect(); this.draw(); }
     disconnectedCallback() {
       this.registry.reset();
       this.relayEditor.disconnect();
+      this.notificationsEditor.disconnect();
       this.closeLargePreview();
       this.previewActive = false;
       this.pendingRegistryDraw = false;
@@ -829,10 +831,11 @@ namespace Rauchmelder {
           v=>{this.c.panel_controls=v;this.save();}),
         ...this.c.devices.map(device=>this.check(device.name + ' in Sammelbefehle einbeziehen','group-enabled',
           device.group_enabled !== false,v=>{device.group_enabled=v;this.save();})));
+      const notifications = this.section('notifications','HA-Benachrichtigungen',this.notificationsEditor.mount());
       const relay = this.section('relay','Automatische Alarmvernetzung',
         this.check('Vernetzungsstatus auf dieser Karte anzeigen','show_relay',this.c.show_relay,
           value=>{this.c.show_relay=value;this.save();}),this.relayEditor.mount());
-      form.append(devices,general,desktop,mobile,this.positions(),thresholds,alarm,relay,visual);
+      form.append(devices,general,desktop,mobile,this.positions(),thresholds,alarm,notifications,relay,visual);
       const previousForm = this.root.querySelector('.form');
       if (previousForm) previousForm.replaceWith(form);
       else {

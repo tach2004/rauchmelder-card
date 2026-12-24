@@ -27,6 +27,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
 
 from custom_components.rauchmelder_backend import DOMAIN, coordinator, reservations, websocket_api as api
+from custom_components.rauchmelder_backend.notifications import NotificationStore
 
 
 class Connection:
@@ -57,7 +58,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         run_path("scripts/package-backend.py")["package"](archive)
         with ZipFile(archive) as packed:
             self.assertIn(f"{DOMAIN}/manifest.json", packed.namelist())
-            self.assertEqual(len(packed.namelist()), 13)
+            self.assertEqual(len(packed.namelist()), 14)
             packed.extractall(root / "custom_components")
         self.hass = hass = HomeAssistant(str(root))
         hass.config_entries = config_entries.ConfigEntries(hass, {})
@@ -85,6 +86,9 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.entry = done["result"]
         self.assertEqual(self.entry.state, config_entries.ConfigEntryState.LOADED)
         self.engine = self.entry.runtime_data
+        self.notifications = self.hass.data[DOMAIN + "_notifications"]
+        if self.notifications.load_task is not None:
+            await self.notifications.load_task
         self.devices = [self.device(i) for i in range(4)]
         self.calls = []
         self.failure = None
@@ -344,6 +348,61 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(DOMAIN, self.hass.data)
         self.assertFalse(self.engine.listeners)
 
+
+    async def test_notification_initialization_is_parallel_and_isolated_from_forwarding(self):
+        await self.save(self.rule("smoke", 0, 1))
+        self.assertTrue(await self.hass.config_entries.async_unload(self.entry.entry_id))
+
+        gate = asyncio.Event()
+        started = asyncio.Event()
+
+        async def delayed_store_failure(_store):
+            started.set()
+            await gate.wait()
+            raise OSError("synthetic notification store error")
+
+        with patch.object(NotificationStore, "async_load", delayed_store_failure):
+            setup_task = asyncio.create_task(self.hass.config_entries.async_setup(self.entry.entry_id))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            await asyncio.wait_for(setup_task, timeout=2)
+
+            self.engine = self.entry.runtime_data
+            self.notifications = self.hass.data[DOMAIN + "_notifications"]
+            self.assertEqual(self.notifications.snapshot()["status"], "starting")
+            self.assertTrue(self.engine.config["enabled"])
+            self.assertEqual(len(self.engine.config["rules"]), 1)
+
+            gate.set()
+            await self.notifications.load_task
+
+        self.assertEqual(self.notifications.snapshot()["status"], "configuration_error")
+        self.calls.clear()
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual(self.calls, [(self.devices[1]["alarm"], "fire")])
+
+    async def test_uncertain_forwarding_journal_does_not_hide_independent_notifications(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_fire_b", "event": "fire", "source": self.devices[1], "enabled": True},
+            {"id": "notify_fire_c", "event": "fire", "source": self.devices[2], "enabled": True},
+        ]}, notifications.revision)
+
+        # The forwarding engine must retain its global safety guard, while an
+        # unrelated source without its own reservation remains notifiable.
+        self.engine.reservations.uncertain = True
+        self.assertTrue(self.engine.source_is_echo_blocked(self.devices[2]["device"]))
+        self.report(2, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["source_entity"] for item in received], [self.devices[2]["siren"]])
+
+        # A known reservation for the specific destination still suppresses its echo.
+        self.engine.reservations.records[self.devices[1]["device"]] = [3, 100, "automatic", False, False]
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["source_entity"] for item in received], [self.devices[2]["siren"]])
 
     async def test_websocket_schema_and_registry_changes(self):
         admin = Connection(True)
@@ -713,7 +772,219 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [(self.devices[1]["alarm"], "fire"), (self.devices[0]["alarm"], "fire")])
 
 
+    async def test_notifications_are_independent_from_forwarding_and_emit_source_events(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        config = {"enabled": True, "rules": [
+            {"id": "notify_smoke_a", "event": "smoke", "source": self.devices[0], "enabled": True},
+            {"id": "notify_pre_a", "event": "pre_alarm", "source": self.devices[0], "enabled": True},
+            {"id": "notify_fire_a", "event": "fire", "source": self.devices[0], "enabled": True},
+        ]}
+        await notifications.save(config, notifications.revision)
+        self.assertFalse(self.engine.config["enabled"])
+        self.assertEqual(self.engine.config["rules"], [])
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in received], ["smoke"])
+        self.report(0, "siren", "pre_alarm")
+        await self.settle()
+        self.report(0, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in received], ["smoke", "pre_alarm", "fire"])
+        self.assertEqual([item["source_entity"] for item in received],
+                         [self.devices[0]["smoke"], self.devices[0]["siren"], self.devices[0]["siren"]])
+        self.assertEqual(self.calls, [])
+
+    async def test_notifications_suppress_forwarded_echo_and_have_independent_master_switch(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_fire_b", "event": "fire", "source": self.devices[1], "enabled": True},
+        ]}, notifications.revision)
+        owner = self.devices[1]["device"]
+        self.engine.reservations.records[owner] = [3, 100, "automatic", False, False]
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual(received, [])
+        self.engine.reservations.records.clear()
+        self.report(1, "siren", "clear")
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in received], ["fire"])
+        await notifications.save({"enabled": False, "rules": notifications.config["rules"]},
+                                 notifications.revision)
+        self.report(1, "siren", "clear")
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual(len(received), 1)
+        self.assertFalse(self.engine.config["enabled"])
+
+
+    async def test_full_journal_blocks_unreserved_forwarding_and_keeps_known_echo_suppression(self):
+        await self.save(self.rule("smoke", 0, 1), self.rule("fire", 2, enabled=False))
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_fire_c", "event": "fire", "source": self.devices[2], "enabled": True},
+        ]}, notifications.revision)
+
+        reserved_owner = self.devices[2]["device"]
+        target_owner = self.devices[1]["device"]
+        siren_state = self.hass.states.get(self.devices[2]["siren"])
+        self.engine.reservations.records[reserved_owner] = [
+            3, siren_state.last_reported.timestamp() - 1, "automatic", False, False
+        ]
+
+        # A full journal must stop a new automatic delivery before it is sent
+        # or a reservation for its target is created.
+        with patch.object(coordinator, "JOURNAL_LIMIT", 1), patch.object(reservations, "JOURNAL_LIMIT", 1):
+            self.report(2, "siren", "fire")
+            await self.settle()
+            self.assertEqual(received, [])  # The known reservation suppresses this target echo.
+
+            self.report(0, "smoke", "on")
+            await self.settle()
+            self.assertEqual(self.calls, [])
+            self.assertNotIn(target_owner, self.engine.reservations.records)
+            self.assertEqual(
+                self.engine.snapshot()["events"][0]["results"][self.devices[1]["alarm"]]["reason"],
+                "capacity",
+            )
+            self.assertFalse(self.engine.reservations.uncertain)
+
+        # Once the reserved device reports a fresh quiet state, its record is
+        # reconciled automatically; a later independent alarm is not suppressed.
+        self.report(2, "siren", "clear")
+        await self.settle()
+        self.assertNotIn(reserved_owner, self.engine.reservations.records)
+        self.report(2, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in received], ["fire"])
+
+
+
+    async def test_notifications_accept_reconnect_and_self_test_alarm_transitions(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_smoke_a", "event": "smoke", "source": self.devices[0], "enabled": True},
+            {"id": "notify_pre_b", "event": "pre_alarm", "source": self.devices[1], "enabled": True},
+            {"id": "notify_fire_b", "event": "fire", "source": self.devices[1], "enabled": True},
+            {"id": "notify_burglar_b", "event": "burglar", "source": self.devices[1], "enabled": True},
+            {"id": "notify_panel", "event": "panel", "source": self.panel, "enabled": True},
+        ]}, notifications.revision)
+
+        # A newly reconnected source can report an active alarm from unknown or
+        # unavailable; a self-test state must not hide a subsequent real alarm.
+        self.report(0, "smoke", "unavailable")
+        self.report(0, "smoke", "on")
+        self.report(1, "siren", "self_test")
+        self.report(1, "siren", "pre_alarm")
+        self.report(1, "siren", "self_test")
+        self.report(1, "siren", "fire")
+        self.report(1, "siren", "clear")
+        # A live alarm after a previously restored state is a real transition;
+        # only a restored new snapshot itself must be ignored.
+        self.report(1, "siren", "clear", restored=True)
+        self.report(1, "siren", "fire", restored=False)
+        self.report(1, "siren", "clear")
+        self.report(1, "siren", "burglar")
+        self.hass.states.async_set(self.panel, "unavailable")
+        self.hass.states.async_set(self.panel, "triggered")
+        await self.settle()
+
+        self.assertCountEqual(
+            [item["event_type"] for item in received],
+            ["smoke", "pre_alarm", "fire", "fire", "burglar", "panel"],
+        )
+        self.assertEqual(len(received), 6)
+
+    async def test_read_only_query_reservation_does_not_hide_alarm_but_command_echo_does(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_fire_b", "event": "fire", "source": self.devices[1], "enabled": True},
+            {"id": "notify_fire_c", "event": "fire", "source": self.devices[2], "enabled": True},
+            {"id": "notify_fire_d", "event": "fire", "source": self.devices[3], "enabled": True},
+        ]}, notifications.revision)
+
+        self.engine.reservations.records[self.devices[1]["device"]] = [0, 100, "query", False, False]
+        self.engine.reservations.records[self.devices[2]["device"]] = [3, 100, "automatic", False, False]
+        self.engine.reservations.records[self.devices[3]["device"]] = [0, 100, "manual", False, False]
+
+        self.report(1, "siren", "unknown")
+        self.report(1, "siren", "fire")
+        self.report(2, "siren", "self_test")
+        self.report(2, "siren", "fire")
+        self.report(3, "siren", "unknown")
+        self.report(3, "siren", "fire")
+        await self.settle()
+
+        self.assertEqual([item["source_entity"] for item in received], [self.devices[1]["siren"]])
+
+    async def test_notification_store_failure_preserves_config_and_config_survives_reload(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        config = {"enabled": True, "rules": [
+            {"id": "notify_smoke_a", "event": "smoke", "source": self.devices[0], "enabled": True},
+        ]}
+        await notifications.save(config, notifications.revision)
+        expected = deepcopy(notifications.config)
+
+        with patch.object(Store, "_async_write_data", side_effect=WriteError("synthetic notification I/O failure")):
+            with self.assertRaises(OSError):
+                await notifications.save({"enabled": False, "rules": []}, notifications.revision)
+
+        self.assertEqual(notifications.config, expected)
+        self.assertEqual(notifications.snapshot()["status"], "active")
+
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        self.engine = self.entry.runtime_data
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        if notifications.load_task is not None:
+            await notifications.load_task
+        self.notifications = notifications
+        self.assertEqual(notifications.config, expected)
+
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in received], ["smoke"])
+
+
 class MarketplaceTests(unittest.TestCase):
+    def test_notification_blueprint_loads_and_substitutes_valid_automation(self):
+        from homeassistant.components.automation.config import AUTOMATION_BLUEPRINT_SCHEMA, PLATFORM_SCHEMA
+        from homeassistant.components.blueprint.models import Blueprint, BlueprintInputs
+        from homeassistant.util.yaml import load_yaml_dict
+
+        path = Path(__file__).resolve().parents[1] / "blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml"
+        blueprint = Blueprint(load_yaml_dict(path), expected_domain="automation",
+                              schema=AUTOMATION_BLUEPRINT_SCHEMA)
+        config = {
+            "id": "demo_notification_blueprint",
+            "alias": "Demo Rauchmelder Benachrichtigung",
+            "use_blueprint": {
+                "path": "rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml",
+                "input": {"notify_service": "notify.demo_device", "title": "Demo Alarm"},
+            },
+        }
+        inputs = BlueprintInputs(blueprint, config)
+        inputs.validate()
+        generated = inputs.async_substitute()
+        validated = PLATFORM_SCHEMA(generated)
+        self.assertEqual(validated["triggers"][0]["event_type"], "rauchmelder_backend_notification")
+        self.assertEqual(validated["actions"][0]["variables"].variables["alarm_title"], "Demo Alarm")
+        self.assertEqual(validated["mode"], "parallel")
+        actions = str(validated["actions"])
+        self.assertIn("persistent_notification.create", actions)
+        self.assertIn("notify.demo_device", actions)
+
     def test_dashboard_release_assets_and_source_tree_fallback(self):
         # Exercise the actual installed Core downloader method with local GitHub fixtures.
         import homeassistant

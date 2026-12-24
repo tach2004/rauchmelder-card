@@ -83,3 +83,26 @@ HA-Administratoren übermitteln pro eindeutigem Ziel einmal `mqtt.publish` mit d
 Marketplace 2026.11.3 registriert dieselbe Repository-URL nur einmal und lädt beim Dashboard-Release mit JavaScript-Asset weitere Release-Assets in das Dashboard-Verzeichnis unter `www/community`. [Registrierung](https://github.com/home-assistant/core/blob/2026.11.3/homeassistant/components/marketplace/websocket/repositories.py#L257-L265) · [Release-Download](https://github.com/home-assistant/core/blob/2026.11.3/homeassistant/components/marketplace/repositories/base.py#L1683-L1711)
 
 Gemeinsame Releases veröffentlichen als zusätzliches Asset ausschließlich das Dashboard-JavaScript. Das Backend kommt aus dem GitHub-Quellarchiv. Alternativ erzeugt `python scripts/package-backend.py /tmp/rauchmelder-backend.zip` lokal ein reproduzierbares Paket mit `rauchmelder_backend/` als oberstem Verzeichnis. Dieses ZIP wird nicht als Dashboard-Release-Asset hochgeladen. [Marketplace-Repository-Struktur](https://contributors.home-assistant.io/marketplace/reference/repository-structure/)
+
+
+## Unabhängige HA-Benachrichtigungen
+
+Der Benachrichtigungsbereich ist eine eigenständige Laufzeitkomponente. Er verwendet eine eigene Konfiguration, Revision, Speicherung und Listener. Sein Store wird parallel zum Laden der Alarmvernetzung initialisiert; das Laden und ein Fehler im Benachrichtigungs-Store blockieren den Start der Alarmvernetzung nicht. Benachrichtigungs-Listener werden erst aktiviert, nachdem der Forwarding-Runtime geladen wurde. Der Status unterscheidet Initialisierung, aktiven Betrieb, deaktivierten Betrieb, Konfigurationsfehler und Nichtverfügbarkeit. Die bestehende Weiterleitungskonfiguration, ihre Regeln, Prioritätsbehandlung, Reservierungen und Ziel-Worker werden nicht geändert. Die Benachrichtigungsregeln besitzen keine Zielmelder und keine Sirenenfreigabe. Der Hauptschalter wirkt ausschließlich auf Benachrichtigungen.
+
+Unterstützte Ereignisse und Quellzustände:
+
+| Ereignis | Quellzustand |
+| --- | --- |
+| `smoke` | Rauchentität wechselt von `off` auf `on` |
+| `pre_alarm` | Sirenenstatus wechselt auf `pre_alarm` |
+| `fire` | Sirenenstatus wechselt auf `fire` |
+| `burglar` | Sirenenstatus wechselt auf `burglar` |
+| `panel` | Alarm-Control-Panel wechselt auf `triggered` |
+
+Für Rauch werden Übergänge von `off`, `unknown` oder `unavailable` nach `on` akzeptiert. Sirenenalarme werden bei einem Wechsel von einer bekannten niedrigeren Sirenenstufe oder von `unknown`, `unavailable` oder `self_test` in den konfigurierten Alarmzustand gemeldet. Das ermöglicht eine Meldung, wenn ein Melder nach einer Unterbrechung einen aktiven Alarmzustand zurückmeldet oder ein echter Alarm auf einen Selbsttest folgt. Für Alarm-Control-Panels werden Übergänge aus einem nicht ausgelösten Zustand einschließlich `unknown` und `unavailable` nach `triggered` akzeptiert. Ein wiederhergestellter Snapshot als neuer Zustand und reine Zustandsreports ohne Änderung lösen keine Benachrichtigung aus. Ein frischer Live-Alarmwechsel aus einem zuvor wiederhergestellten Zustand wird dagegen gemeldet. Mehrere identische Regeln für dieselbe Quelle und Ereignisart sind unzulässig.
+
+Bei Sirenenereignissen unterdrückt die Benachrichtigungskomponente nur Reservierungen des konkreten Melders, die einen Sirenenbefehl oder einen unklaren Befehlseffekt darstellen (`automatic`, `failed`, `legacy`, `reset`, `stopping`, `manual`). Eine reine Statusabfrage (`query`) ist lesend und unterdrückt deshalb keine Benachrichtigung: Ein echter Alarmzustand, der als Antwort auf eine Abfrage gemeldet wird, bleibt sichtbar. Der globale Unsicherheitsstatus des Journals wird nicht als pauschale Sperre für Benachrichtigungen verwendet: Er bleibt Teil der bestehenden Weiterleitungs-Sicherheitslogik, damit ein unabhängiger Melder weiterhin melden kann. Die Benachrichtigungskomponente liest weder Weiterleitungsregeln noch Zielauswahl oder Prioritäten und verändert diese nicht. Der Benachrichtigungs-Hauptschalter ist unabhängig vom Hauptschalter der Alarmvernetzung.
+
+Das Backend veröffentlicht das lokale HA-Ereignis `rauchmelder_backend_notification` mit `event_id`, `event_type`, `source_entity`, `source_name`, `source_device`, `source_state` und `occurred_at`. Die Blueprint-Automation kann daraus eine persistente HA-Mitteilung und eine Nachricht über einen ausgewählten Notify-Dienst erzeugen. Das Backend selbst sendet keine Push-Nachrichten und benötigt dafür keine externen Zugangsdaten.
+
+Die Benachrichtigungskonfiguration wird separat im HA-Store gespeichert. Ein Fehler oder eine ungültige Benachrichtigungskonfiguration ändert die Weiterleitungskonfiguration nicht. Beide Bereiche benötigen eine geladene Backend-Integration; Benachrichtigungen laufen dashboardunabhängig.

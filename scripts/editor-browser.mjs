@@ -309,6 +309,88 @@ export async function testEditor(page) {
   });
   assert.deepEqual(maintenance,{dateType:'date',expiry:'Ablaufdatum · 29.02.2028',rejected:true,
     edited:'2024-02-29',years:4,reset:'2026-12-05',resetYears:4});
+  const notifications = await page.evaluate(async () => {
+    const t=window.editorTest, hass=t.hass;
+    const addDevice=(device,name,index)=>{
+      hass.devices[device]={id:device,name,name_by_user:name};
+      const entities={};
+      for(const [field,domain] of [['smoke','binary_sensor'],['siren_state','sensor'],['alarm','select']]) {
+        const id=domain+'.'+device+'_'+field;
+        hass.entities[id]={device_id:device,entity_id:id,platform:'mqtt',unique_id:device+'_'+field,
+          translation_key:field,original_name:field};
+        hass.states[id]={entity_id:id,state:field==='alarm'?'unknown':'off',attributes:{friendly_name:name}};
+        entities[field]=id;
+      }
+      return {id:'notification-device-'+index,name,x:20+index*20,y:30,entities};
+    };
+    t.config.devices=[addDevice('demo-notify-a','Demo Melder A',0),addDevice('demo-notify-b','Demo Melder B',1)];
+    t.config.alarm_panel='alarm_control_panel.demo_panel';
+    const source=t.config.devices[1].entities;
+    let snapshot={revision:'notify-r1',status:'active',config:{enabled:true,rules:[
+      {id:'notify-rule-b',event:'pre_alarm',source:{device:'demo-notify-b',smoke:source.smoke,
+        siren:source.siren_state,alarm:source.alarm},enabled:true}
+    ]}};
+    const receivers=[];
+    let subscriptions=0;
+    const requests=[];
+    hass.user={is_admin:true};
+    hass.connected=true;
+    hass.connection={
+      connected:true,
+      async subscribeMessage(receive,message) {
+        if(message.type!=='rauchmelder_backend/notifications/subscribe') throw new Error('Unexpected subscription');
+        subscriptions++;
+        receivers.push(receive);
+        receive(structuredClone(snapshot));
+        return ()=>{};
+      }
+    };
+    hass.callWS=async request=>{
+      requests.push(structuredClone(request));
+      return {revision:'notify-r2',status:'active',config:structuredClone(request.config)};
+    };
+    t.editor.setConfig(structuredClone(t.config));
+    t.editor.hass=hass;
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const section=t.root.querySelector('[data-section=notifications]');
+    section.querySelector('summary').click();
+    let selects=section.querySelectorAll('fieldset select');
+    selects[0].value='fire';
+    selects[0].dispatchEvent(new Event('change',{bubbles:true}));
+    selects=section.querySelectorAll('fieldset select');
+    const retainedSource=selects[1].value;
+    const save=[...section.querySelectorAll('button')].find(button=>button.textContent==='Benachrichtigungen speichern');
+    save.click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const request=requests.find(item=>item.type==='rauchmelder_backend/notifications/save');
+    const submitted={revision:request?.revision,event:request?.config?.rules?.[0]?.event,
+      source:request?.config?.rules?.[0]?.source?.device};
+    const notificationSaveCount=requests.filter(item=>item.type==='rauchmelder_backend/notifications/save').length;
+    snapshot={revision:'notify-r3',status:'active',config:{enabled:true,rules:[
+      {id:'notify-rule-b',event:'pre_alarm',source:{device:'demo-notify-b',...source},enabled:true}
+    ]}};
+    receivers.at(-1)(structuredClone(snapshot));
+    const staleSave=[...section.querySelectorAll('button')].find(button=>button.textContent==='Benachrichtigungen speichern');
+    const staleDisabled=staleSave.disabled;
+    const reload=[...section.querySelectorAll('button')].find(button=>button.textContent==='Konfiguration neu laden');
+    reload.click();
+    hass.connection.connected=false;
+    t.editor.hass=hass;
+    hass.connection.connected=true;
+    t.editor.hass=hass;
+    await new Promise(resolve=>setTimeout(resolve,0));
+    return {retainedSource,submitted,staleDisabled,subscriptions,notificationSaveCount};
+  });
+  assert.equal(notifications.retainedSource,'demo-notify-b',
+    'Changing smoke/pre-alarm/fire/burglar must preserve the selected physical source');
+  assert.deepEqual(notifications.submitted,{revision:'notify-r1',event:'fire',source:'demo-notify-b'},
+    'Save must use the revision belonging to the edited draft and retain the correct source');
+  assert.equal(notifications.staleDisabled,true,
+    'A newer server revision must disable saving an older notification draft');
+  assert.equal(notifications.notificationSaveCount,1,'Exactly one notification save request must be sent');
+  assert.equal(notifications.subscriptions,2,
+    'The notification editor must reconnect when the same HA connection object reconnects');
+
   await page.evaluate(() => {
     window.editorTest.editor.remove();
     delete window.editorTest;
