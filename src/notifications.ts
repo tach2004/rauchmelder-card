@@ -29,7 +29,8 @@ namespace Rauchmelder {
       this.connection=connection;
       void connection.subscribeMessage<NotificationSnapshot>(snapshot=>{
         this.snapshot=snapshot;
-        if (!this.draft) this.reload();
+        if (snapshot.status==='starting'||snapshot.status==='unavailable') this.render();
+        else if (!this.draft) this.reload();
         else this.render();
       },{type:'rauchmelder_backend/notifications/subscribe',api:1}).then(unsubscribe=>{
         if(this.connection===connection) this.unsubscribe=unsubscribe;
