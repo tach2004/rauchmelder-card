@@ -29,8 +29,19 @@ jobs:
       - run: npm run build -- --check
       - name: Inspect generated distribution differences
         run: |
-          git diff --stat -- dist
-          git diff --unified=1 -- dist/rauchmelder-card.js | sed -E 's/(data:image\\/webp;base64,)[A-Za-z0-9+/=]+/\\1[approved artwork omitted]/g'
+          python - <<'PY'
+          import re
+          import subprocess
+          result = subprocess.run(
+              ["git", "diff", "--unified=0", "--", "dist/rauchmelder-card.js"],
+              capture_output=True, text=True, check=False,
+          )
+          print(re.sub(
+              r"data:image/webp;base64,[A-Za-z0-9+/=]+",
+              "data:image/webp;base64,[approved artwork omitted]",
+              result.stdout,
+          ))
+          PY
       - run: npm test
       - run: node scripts/browser-test.mjs
       - run: npm audit --audit-level=low
