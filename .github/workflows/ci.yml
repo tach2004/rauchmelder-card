@@ -26,6 +26,12 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm run build
+      - name: Capture generated bundle for PR verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pr12-generated-bundle
+          path: dist/rauchmelder-card.js
+          if-no-files-found: error
       - run: npm run build -- --check
       - run: npm test
       - run: node scripts/browser-test.mjs
