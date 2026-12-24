@@ -117,9 +117,8 @@ function gitEntries(args) {
     const separator = entry.indexOf('\t');
     const path = entry.slice(separator + 1);
     const parts = entry.slice(0, separator).split(' ');
-    if (!allowedPath(path) || !['100644', '100755'].includes(parts[0])) {
-      throw new PrivacyError('Unexpected path or file mode');
-    }
+    if (!allowedPath(path)) throw new PrivacyError('Unexpected repository path');
+    if (!['100644', '100755'].includes(parts[0])) throw new PrivacyError('Unexpected file mode');
     return { path, parts };
   });
 }
