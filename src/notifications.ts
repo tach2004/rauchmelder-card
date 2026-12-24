@@ -86,12 +86,15 @@ namespace Rauchmelder {
       if(!this.view) return;
       const {hass,config}=this.context();
       const draft=this.draft, devices=this.devices();
-      const status=this.snapshot?.status==='active'?'Aktiv':this.snapshot?.status==='disabled'?'Deaktiviert':
-        this.snapshot?.status==='configuration_error'?'Konfigurationsfehler':'Backend nicht verbunden';
+      const status=this.snapshot?.status==='active'?'Gestartet – Benachrichtigungen aktiv (Initialisierung erfolgreich)':
+        this.snapshot?.status==='disabled'?'Gestartet – Benachrichtigungen deaktiviert (Initialisierung erfolgreich)':
+        this.snapshot?.status==='starting'?'Initialisierung läuft parallel zur Alarmvernetzung …':
+        this.snapshot?.status==='configuration_error'?'Fehler: Benachrichtigungskonfiguration konnte nicht geladen werden oder ist ungültig.':
+        this.snapshot?.status==='unavailable'?'Benachrichtigungsbackend nicht verfügbar':'Verbindung wird hergestellt …';
       const notice=el('p','hint',this.message||status);
       this.view.replaceChildren(notice,button('Benachrichtigungsbackend prüfen',()=>{this.connection=undefined;this.connect();}));
-      if(!draft) {
-        this.view.append(el('p','hint','Die unabhängige Benachrichtigungskonfiguration wird vom Backend geladen. Backend-Integration und Administratorverbindung erforderlich.'));
+      if(!draft || this.snapshot?.status==='starting' || this.snapshot?.status==='unavailable') {
+        this.view.append(el('p','hint','Die unabhängige Benachrichtigungskonfiguration wird vom Backend geladen. Die Alarmvernetzung bleibt währenddessen separat verfügbar.'));
         return;
       }
       const master=el('label','check'), checkbox=el('input');
