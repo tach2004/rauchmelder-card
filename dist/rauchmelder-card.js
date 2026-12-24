@@ -1921,6 +1921,7 @@ var Rauchmelder;
 (function (Rauchmelder) {
     const previewBatteries = ['100', '50', '30', '25', '20', '15', '5', '0'];
     const profileFields = Object.keys(Rauchmelder.fields);
+
     class Editor extends HTMLElement {
         c = Rauchmelder.normalize({});
         raw = {};
