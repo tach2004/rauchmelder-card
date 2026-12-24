@@ -27,10 +27,15 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: npm run build -- --check
-      - run: git diff --quiet -- dist
+      - name: Inspect generated distribution differences
+        run: |
+          git diff --stat -- dist
+          git diff --unified=1 -- dist/rauchmelder-card.js | sed -E 's/(data:image\\/webp;base64,)[A-Za-z0-9+/=]+/\\1[approved artwork omitted]/g'
       - run: npm test
       - run: node scripts/browser-test.mjs
       - run: npm audit --audit-level=low
+      - name: Verify generated distribution is committed
+        run: git diff --quiet -- dist
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 10
