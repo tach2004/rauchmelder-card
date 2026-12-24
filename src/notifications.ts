@@ -11,6 +11,9 @@ namespace Rauchmelder {
     private draft?:NotificationSettings;
     private unsubscribe?:()=>void;
     private connection?:Hass['connection'];
+    private connecting=false;
+    private epoch=0;
+    private revision?:string;
     private saving=false;
     private message='';
 
@@ -24,30 +27,58 @@ namespace Rauchmelder {
 
     connect() {
       const hass=this.context().hass, connection=hass?.connection;
-      if (!connection?.subscribeMessage || connection===this.connection) return;
+      if (!connection?.subscribeMessage || hass?.connected===false || connection.connected===false) {
+        this.disconnect();
+        this.message='Home-Assistant-Verbindung nicht verfügbar.';
+        this.render();
+        return;
+      }
+      if (hass?.user?.is_admin===false) {
+        this.disconnect();
+        this.message='Für die Benachrichtigungseinstellungen sind Administratorrechte erforderlich.';
+        this.render();
+        return;
+      }
+      if (connection===this.connection && (this.unsubscribe || this.connecting)) return;
       this.disconnect();
       this.connection=connection;
+      const epoch=this.epoch;
+      this.connecting=true;
       void connection.subscribeMessage<NotificationSnapshot>(snapshot=>{
+        if(epoch!==this.epoch) return;
         this.snapshot=snapshot;
         if (snapshot.status==='starting'||snapshot.status==='unavailable') this.render();
         else if (!this.draft) this.reload();
         else this.render();
       },{type:'rauchmelder_backend/notifications/subscribe',api:1}).then(unsubscribe=>{
-        if(this.connection===connection) this.unsubscribe=unsubscribe;
-        else unsubscribe();
-      }).catch(()=>{this.message='Backend nicht erreichbar oder keine Administratorrechte.';this.render();});
+        if(epoch===this.epoch && this.connection===connection) {
+          this.unsubscribe=unsubscribe;
+          this.connecting=false;
+        } else unsubscribe();
+      }).catch(()=>{
+        if(epoch!==this.epoch) return;
+        this.unsubscribe=undefined;
+        this.connection=undefined;
+        this.connecting=false;
+        this.message='Backend nicht erreichbar oder keine Administratorrechte.';
+        this.render();
+      });
     }
 
     disconnect() {
+      this.epoch++;
       this.unsubscribe?.();
       this.unsubscribe=undefined;
       this.connection=undefined;
+      this.connecting=false;
       this.snapshot=undefined;
       this.draft=undefined;
+      this.revision=undefined;
     }
 
     private reload() {
       this.draft=this.snapshot?structuredClone(this.snapshot.config):undefined;
+      this.revision=this.snapshot?.revision;
       this.message='';
       this.render();
     }
@@ -67,15 +98,28 @@ namespace Rauchmelder {
 
     private async save() {
       const hass=this.context().hass;
-      if(!hass?.callWS||!this.snapshot||!this.draft||this.saving) return;
+      if(!hass?.callWS||!this.snapshot||!this.draft||!this.revision||this.saving) return;
+      if(this.snapshot.revision!==this.revision) {
+        this.message='Die Konfiguration wurde zwischenzeitlich geändert. Bitte zuerst neu laden.';
+        this.render();
+        return;
+      }
+      const submittedRevision=this.revision;
       this.saving=true;this.render();
       try {
-        this.snapshot=await hass.callWS<NotificationSnapshot>({
+        const saved=await hass.callWS<NotificationSnapshot>({
           type:'rauchmelder_backend/notifications/save',api:1,
-          revision:this.snapshot.revision,config:structuredClone(this.draft)
+          revision:submittedRevision,config:structuredClone(this.draft)
         });
-        this.draft=structuredClone(this.snapshot.config);
-        this.message='Benachrichtigungsregeln gespeichert.';
+        // A subscription update may already contain a subsequent save. Never
+        // replace that newer snapshot with the response to this older request.
+        if(this.snapshot?.revision===submittedRevision || this.snapshot?.revision===saved.revision) {
+          this.snapshot=saved;
+          this.reload();
+          this.message='Benachrichtigungsregeln gespeichert.';
+        } else {
+          this.message='Nach dem Speichern wurden weitere Änderungen erkannt. Bitte neu laden.';
+        }
       } catch(error) {
         const code=(error as {code?:string})?.code;
         this.message=code==='invalid_rules'?'Bitte Ereignisse und Melderzuordnungen prüfen.':
@@ -92,8 +136,15 @@ namespace Rauchmelder {
         this.snapshot?.status==='starting'?'Initialisierung läuft parallel zur Alarmvernetzung …':
         this.snapshot?.status==='configuration_error'?'Fehler: Benachrichtigungskonfiguration konnte nicht geladen werden oder ist ungültig.':
         this.snapshot?.status==='unavailable'?'Benachrichtigungsbackend nicht verfügbar':'Verbindung wird hergestellt …';
-      const notice=el('p','hint',this.message||status);
-      this.view.replaceChildren(notice,button('Benachrichtigungsbackend prüfen',()=>{this.connection=undefined;this.connect();}));
+      const changed=Boolean(draft && this.revision && this.snapshot &&
+        this.snapshot.revision!==this.revision);
+      const notice=el('p','hint',this.message||(changed?
+        'Die Benachrichtigungskonfiguration wurde zwischenzeitlich geändert. Bitte neu laden.':status));
+      notice.setAttribute('role','status');
+      this.view.replaceChildren(notice,button('Benachrichtigungsbackend prüfen',()=>{
+        this.disconnect();
+        this.connect();
+      }));
       if(!draft || this.snapshot?.status==='starting' || this.snapshot?.status==='unavailable') {
         this.view.append(el('p','hint','Die unabhängige Benachrichtigungskonfiguration wird vom Backend geladen. Die Alarmvernetzung bleibt währenddessen separat verfügbar.'));
         return;
@@ -111,7 +162,14 @@ namespace Rauchmelder {
           ['smoke','Rauch erkannt'],['pre_alarm','Voralarm'],['fire','Feueralarm'],
           ['burglar','Einbruchalarm'],['panel','Alarmanlage ausgelöst']];
         for(const [id,label] of events){const option=el('option','',label);option.value=id;event.append(option);}
-        event.value=rule.event;event.addEventListener('change',()=>{rule.event=event.value as NotificationKind;rule.source=rule.event==='panel'?(config.alarm_panel||''):(devices.values().next().value||'');this.render();});
+        event.value=rule.event;event.addEventListener('change',()=>{
+          const wasPanel=rule.event==='panel';
+          const becomesPanel=event.value==='panel';
+          rule.event=event.value as NotificationKind;
+          if(becomesPanel && !wasPanel) rule.source=config.alarm_panel||'';
+          else if(!becomesPanel && wasPanel) rule.source=devices.values().next().value||'';
+          this.render();
+        });
         const eventLabel=el('label','field');eventLabel.append(document.createTextNode('Ereignis'),event);
         row.append(eventLabel);
         const source=el('select');
@@ -132,13 +190,15 @@ namespace Rauchmelder {
         row.append(button('Regel löschen',()=>{draft.rules=draft.rules.filter(item=>item!==rule);this.render();}));
         this.view.append(row);
       }
+      const save=button('Benachrichtigungen speichern',()=>void this.save());
+      save.disabled=this.saving||!this.revision||changed;
       this.view.append(button('Neue Benachrichtigungsregel',()=>{
         const first=devices.values().next().value;
         const panel=config.alarm_panel;
         if(!first&&!panel)return;
         draft.rules.push({id:crypto.randomUUID(),event:first?'smoke':'panel',source:first||panel!,enabled:false});
         this.render();
-      }),button('Benachrichtigungen speichern',()=>void this.save()),button('Konfiguration neu laden',()=>this.reload()));
+      }),save,button('Konfiguration neu laden',()=>this.reload()));
       if(this.saving) this.view.append(el('p','hint','Speichern …'));
     }
   }
