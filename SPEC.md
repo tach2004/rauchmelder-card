@@ -87,7 +87,7 @@ Gemeinsame Releases veröffentlichen als zusätzliches Asset ausschließlich das
 
 ## Unabhängige HA-Benachrichtigungen
 
-Der Benachrichtigungsbereich ist eine eigenständige Laufzeitkomponente. Er verwendet eine eigene Konfiguration, Revision, Speicherung und Listener. Die bestehende Weiterleitungskonfiguration, ihre Regeln, Prioritätsbehandlung, Reservierungen und Ziel-Worker werden nicht geändert. Die Benachrichtigungsregeln besitzen keine Zielmelder und keine Sirenenfreigabe. Der Hauptschalter wirkt ausschließlich auf Benachrichtigungen.
+Der Benachrichtigungsbereich ist eine eigenständige Laufzeitkomponente. Er verwendet eine eigene Konfiguration, Revision, Speicherung und Listener. Sein Store wird parallel zum Laden der Alarmvernetzung initialisiert; das Laden und ein Fehler im Benachrichtigungs-Store blockieren den Start der Alarmvernetzung nicht. Benachrichtigungs-Listener werden erst aktiviert, nachdem der Forwarding-Runtime geladen wurde. Der Status unterscheidet Initialisierung, aktiven Betrieb, deaktivierten Betrieb, Konfigurationsfehler und Nichtverfügbarkeit. Die bestehende Weiterleitungskonfiguration, ihre Regeln, Prioritätsbehandlung, Reservierungen und Ziel-Worker werden nicht geändert. Die Benachrichtigungsregeln besitzen keine Zielmelder und keine Sirenenfreigabe. Der Hauptschalter wirkt ausschließlich auf Benachrichtigungen.
 
 Unterstützte Ereignisse und Quellzustände:
 
@@ -101,7 +101,7 @@ Unterstützte Ereignisse und Quellzustände:
 
 Sirenenzustände werden nur bei einer bekannten niedrigeren Sirenenstufe als neues Ereignis akzeptiert. Für Rauch gilt ausschließlich der Übergang `off` nach `on`. Wiederhergestellte Zustände und reine Zustandsreports ohne Änderung lösen keine Benachrichtigung aus. Mehrere identische Regeln für dieselbe Quelle und Ereignisart sind unzulässig.
 
-Bei Sirenenereignissen fragt die Benachrichtigungskomponente die vorhandene Echo-Sperre der Weiterleitung ab. Ein Melder mit aktiver automatischer Zielreservierung wird nicht als neuer Quellmelder behandelt. Die Benachrichtigungskomponente wertet keine Weiterleitungsregeln aus und aktiviert oder verändert diese nicht. Der Benachrichtigungs-Hauptschalter ist unabhängig vom Hauptschalter der Alarmvernetzung.
+Bei Sirenenereignissen unterdrückt die Benachrichtigungskomponente nur einen Melder, für den selbst ein Eintrag im vorhandenen Reservierungsjournal besteht. Eine bekannte Reservierung dieses konkreten Melders kann dadurch ein zurückgemeldetes Zielecho unterdrücken. Der globale Unsicherheitsstatus des Journals wird nicht als pauschale Sperre für Benachrichtigungen verwendet: Er bleibt ausschließlich Teil der bestehenden Weiterleitungs-Sicherheitslogik, damit ein unabhängiger Melder weiterhin melden kann. Die Benachrichtigungskomponente liest weder Weiterleitungsregeln noch Zielauswahl oder Prioritäten und verändert diese nicht. Der Benachrichtigungs-Hauptschalter ist unabhängig vom Hauptschalter der Alarmvernetzung.
 
 Das Backend veröffentlicht das lokale HA-Ereignis `rauchmelder_backend_notification` mit `event_id`, `event_type`, `source_entity`, `source_name`, `source_device`, `source_state` und `occurred_at`. Die Blueprint-Automation kann daraus eine persistente HA-Mitteilung und eine Nachricht über einen ausgewählten Notify-Dienst erzeugen. Das Backend selbst sendet keine Push-Nachrichten und benötigt dafür keine externen Zugangsdaten.
 
