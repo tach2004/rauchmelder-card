@@ -24,7 +24,7 @@ const historicalScreenshotDigests = new Set([
 ]);
 
 function allowedPath(path) {
-  return allow.test(path) || backendPaths.test(path) || artworkByPath.has(path) || path === screenshotPath;
+  return allow.test(path) || backendPaths.test(path) || artworkByPath.has(path) || path === screenshotPath || path === 'blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml';
 }
 
 function inspectScreenshot(bytes, historical) {
@@ -76,7 +76,7 @@ function inspectFile(path, bytes, historical = false) {
   const asset = artworkByPath.get(path);
   if (asset) return verifyArtwork(asset, bytes);
   if (path === screenshotPath) return inspectScreenshot(bytes, historical);
-  if (!(allow.test(path) || backendPaths.test(path)) || bytes.includes(0)) throw new PrivacyError('Unexpected path or binary file');
+  if (!(allow.test(path) || backendPaths.test(path) || path === 'blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml') || bytes.includes(0)) throw new PrivacyError('Unexpected path or binary file');
   let text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   if (path === 'dist/rauchmelder-card.js') {
     // Remove only exact, previously reviewed image bytes from the text scan.
