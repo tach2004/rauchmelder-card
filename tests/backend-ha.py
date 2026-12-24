@@ -822,6 +822,49 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.engine.config["enabled"])
 
 
+    async def test_full_journal_blocks_unreserved_forwarding_and_keeps_known_echo_suppression(self):
+        await self.save(self.rule("smoke", 0, 1), self.rule("fire", 2, enabled=False))
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_fire_c", "event": "fire", "source": self.devices[2], "enabled": True},
+        ]}, notifications.revision)
+
+        reserved_owner = self.devices[2]["device"]
+        target_owner = self.devices[1]["device"]
+        siren_state = self.hass.states.get(self.devices[2]["siren"])
+        self.engine.reservations.records[reserved_owner] = [
+            3, siren_state.last_reported.timestamp() - 1, "automatic", False, False
+        ]
+
+        # A full journal must stop a new automatic delivery before it is sent
+        # or a reservation for its target is created.
+        with patch.object(coordinator, "JOURNAL_LIMIT", 1), patch.object(reservations, "JOURNAL_LIMIT", 1):
+            self.report(2, "siren", "fire")
+            await self.settle()
+            self.assertEqual(received, [])  # The known reservation suppresses this target echo.
+
+            self.report(0, "smoke", "on")
+            await self.settle()
+            self.assertEqual(self.calls, [])
+            self.assertNotIn(target_owner, self.engine.reservations.records)
+            self.assertEqual(
+                self.engine.snapshot()["events"][0]["results"][self.devices[1]["alarm"]]["reason"],
+                "capacity",
+            )
+            self.assertFalse(self.engine.reservations.uncertain)
+
+        # Once the reserved device reports a fresh quiet state, its record is
+        # reconciled automatically; a later independent alarm is not suppressed.
+        self.report(2, "siren", "clear")
+        await self.settle()
+        self.assertNotIn(reserved_owner, self.engine.reservations.records)
+        self.report(2, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in received], ["fire"])
+
+
 class MarketplaceTests(unittest.TestCase):
     def test_dashboard_release_assets_and_source_tree_fallback(self):
         # Exercise the actual installed Core downloader method with local GitHub fixtures.
