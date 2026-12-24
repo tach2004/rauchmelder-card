@@ -887,6 +887,11 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.report(1, "siren", "self_test")
         self.report(1, "siren", "fire")
         self.report(1, "siren", "clear")
+        # A live alarm after a previously restored state is a real transition;
+        # only a restored new snapshot itself must be ignored.
+        self.report(1, "siren", "clear", restored=True)
+        self.report(1, "siren", "fire", restored=False)
+        self.report(1, "siren", "clear")
         self.report(1, "siren", "burglar")
         self.hass.states.async_set(self.panel, "unavailable")
         self.hass.states.async_set(self.panel, "triggered")
@@ -894,9 +899,9 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertCountEqual(
             [item["event_type"] for item in received],
-            ["smoke", "pre_alarm", "fire", "burglar", "panel"],
+            ["smoke", "pre_alarm", "fire", "fire", "burglar", "panel"],
         )
-        self.assertEqual(len(received), 5)
+        self.assertEqual(len(received), 6)
 
     async def test_read_only_query_reservation_does_not_hide_alarm_but_command_echo_does(self):
         notifications = self.hass.data[DOMAIN + "_notifications"]
