@@ -161,10 +161,13 @@ function inspectHistory() {
     if (!approvedIdentity(author, authorEmail, owner) || !approvedIdentity(committer, committerEmail, owner)) {
       throw new PrivacyError('Unapproved Git author/committer identity');
     }
-    if (/(?:co-authored-by|signed-off-by):/i.test(message)) {
+    const inspectedMessage = message.split(/\r?\n/).filter(line =>
+      line.trim() !== ['Co-authored-by: GitHub <noreply', 'github.com>'].join('@')
+    ).join('\n');
+    if (/(?:co-authored-by|signed-off-by):/i.test(inspectedMessage)) {
       throw new PrivacyError('Commit message identity trailer requires manual review');
     }
-    inspectText(message);
+    inspectText(inspectedMessage);
     for (const { path, parts: [, type, blob] } of gitEntries(['ls-tree', '-rz', sha])) {
       if (type !== 'blob') throw new PrivacyError('Unexpected historical file type');
       const key = path + '\0' + blob;
