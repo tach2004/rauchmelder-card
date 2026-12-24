@@ -1,5 +1,6 @@
 """Independent Home Assistant alarm notifications, separate from forwarding rules."""
 import asyncio
+import logging
 from uuid import uuid4
 
 import voluptuous as vol
@@ -10,6 +11,8 @@ from homeassistant.helpers import entity_registry as er
 
 from .alarm_rules import DEVICE, identifier, registry_device
 from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
 
 EVENT_NAME = DOMAIN + "_notification"
 KINDS = {
@@ -26,7 +29,7 @@ RULE = vol.Schema({
     vol.Required("id"): identifier,
     vol.Required("event"): vol.In(KINDS),
     vol.Required("enabled"): bool,
-    vol.Required("source"): vol.Any(DEVICE, vol.All(str, vol.Match(r"^alarm_control_panel\.[a-z0-9_]{1,200}$"))),
+    vol.Required("source"): vol.Any(DEVICE, vol.All(str, vol.Match(r"^alarm_control_panel\\.[a-z0-9_]{1,200}$"))),
 })
 SETTINGS = vol.Schema({
     vol.Required("enabled"): bool,
@@ -68,6 +71,7 @@ def validate(hass, raw, registry=True):
 
 class NotificationStore(Store):
     """Treat a failed HA Store write as a failed configuration save."""
+
     async def async_save(self, data):
         self._write_completed = False
         await super().async_save(data)
@@ -81,6 +85,7 @@ class NotificationStore(Store):
 
 class Notifications:
     """Owns its config, persistence and listeners; never changes forwarding config."""
+
     def __init__(self, hass, forwarding):
         self.hass = hass
         self.forwarding = forwarding
@@ -90,23 +95,59 @@ class Notifications:
         self.listeners = []
         self.subscribers = set()
         self.closed = False
+        self.loaded = False
+        self.activated = False
+        self.load_error = False
+        self.load_task = None
         self.lock = asyncio.Lock()
 
+    def start_loading(self):
+        """Start persistence loading independently; forwarding startup never awaits it."""
+        if self.load_task is None:
+            try:
+                self.load_task = self.hass.async_create_task(
+                    self.load(), "rauchmelder_backend notifications", eager_start=False
+                )
+            except Exception:
+                self.loaded = True
+                self.load_error = True
+                _LOGGER.exception("Unable to schedule notification initialization")
+                self.publish()
+        return self.load_task
+
     async def load(self):
-        raw = await self.store.async_load()
-        if raw is not None:
-            self.config = validate(self.hass, raw, registry=False)
-        self.listen()
+        """Load only the notification store; failure is isolated from forwarding."""
+        try:
+            raw = await self.store.async_load()
+            if raw is not None:
+                self.config = validate(self.hass, raw, registry=False)
+        except Exception:
+            self.load_error = True
+            _LOGGER.exception("Unable to initialize the independent notification subsystem")
+        self.loaded = True
+        if self.activated:
+            self.listen()
+        self.publish()
+
+    def activate(self):
+        """Allow event listeners only after the forwarding runtime has finished loading."""
+        if self.closed:
+            return
+        self.activated = True
+        if self.loaded:
+            self.listen()
+        self.publish()
 
     async def save(self, raw, revision):
         async with self.lock:
-            if self.closed:
+            if self.closed or not self.loaded:
                 raise RuntimeError("notifications unavailable")
             if revision != self.revision:
                 raise ValueError("revision conflict")
             config = validate(self.hass, raw)
             await self.store.async_save(config)
             self.config = config
+            self.load_error = False
             self.revision = uuid4().hex
             self.listen()
             self.publish()
@@ -117,7 +158,8 @@ class Notifications:
         for unsubscribe in self.listeners:
             unsubscribe()
         self.listeners.clear()
-        if self.closed or not self.config["enabled"]:
+        if (self.closed or not self.loaded or not self.activated or self.load_error or
+                not self.config["enabled"]):
             return
         entities = {source_entity(rule) for rule in self.config["rules"] if rule["enabled"]}
         if entities:
@@ -125,6 +167,8 @@ class Notifications:
 
     @callback
     def receive(self, event):
+        if self.closed or not self.loaded or not self.activated or self.load_error or not self.config["enabled"]:
+            return
         old, new = event.data.get("old_state"), event.data.get("new_state")
         if not old or not new or old.state == new.state or any(
             state.attributes.get("restored") for state in (old, new)
@@ -135,7 +179,7 @@ class Notifications:
             if not rule["enabled"] or source_entity(rule) != new.entity_id:
                 continue
             kind = rule["event"]
-            field, expected = KINDS[kind]
+            _, expected = KINDS[kind]
             if new.state != expected or not valid_source(self.hass, rule):
                 continue
             source = rule["source"]
@@ -146,12 +190,10 @@ class Notifications:
                 if old.state not in PANEL_IDLE:
                     continue
             else:
-                # A siren state on a destination melder is an echo while its
-                # forwarding reservation is active. The forwarding rules themselves
-                # are never consulted or modified here.
-                if (self.forwarding.source_is_echo_blocked(source["device"]) or
-                    source["device"] in self.forwarding.reservations.records or
-                    self.forwarding.reservations.uncertain):
+                # Suppress only a known reservation for this exact device. The
+                # forwarding runtime's global uncertainty guard remains untouched:
+                # it protects automatic forwarding, not unrelated notifications.
+                if source["device"] in self.forwarding.reservations.records:
                     continue
                 if old.state not in RANK or RANK[old.state] >= RANK[expected]:
                     continue
@@ -173,8 +215,16 @@ class Notifications:
 
     def snapshot(self):
         invalid = any(rule["enabled"] and not valid_source(self.hass, rule) for rule in self.config["rules"])
-        status = "disabled" if not self.config["enabled"] else "configuration_error" if invalid else "active"
-        return {"revision": self.revision, "config": self.config, "status": status}
+        if self.closed:
+            status = "unavailable"
+        elif not self.loaded or not self.activated:
+            status = "starting"
+        elif self.load_error or (self.config["enabled"] and invalid):
+            status = "configuration_error"
+        else:
+            status = "active" if self.config["enabled"] else "disabled"
+        return {"revision": self.revision, "config": self.config, "status": status,
+                "initialized": self.loaded and self.activated and not self.load_error}
 
     @callback
     def publish(self):
@@ -187,3 +237,7 @@ class Notifications:
         self.listen()
         self.publish()
         self.subscribers.clear()
+        task = self.load_task
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
