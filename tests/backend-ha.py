@@ -27,6 +27,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
 
 from custom_components.rauchmelder_backend import DOMAIN, coordinator, reservations, websocket_api as api
+from custom_components.rauchmelder_backend.notifications import NotificationStore
 
 
 class Connection:
@@ -85,6 +86,9 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.entry = done["result"]
         self.assertEqual(self.entry.state, config_entries.ConfigEntryState.LOADED)
         self.engine = self.entry.runtime_data
+        self.notifications = self.hass.data[DOMAIN + "_notifications"]
+        if self.notifications.load_task is not None:
+            await self.notifications.load_task
         self.devices = [self.device(i) for i in range(4)]
         self.calls = []
         self.failure = None
@@ -344,6 +348,61 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(DOMAIN, self.hass.data)
         self.assertFalse(self.engine.listeners)
 
+
+    async def test_notification_initialization_is_parallel_and_isolated_from_forwarding(self):
+        await self.save(self.rule("smoke", 0, 1))
+        self.assertTrue(await self.hass.config_entries.async_unload(self.entry.entry_id))
+
+        gate = asyncio.Event()
+        started = asyncio.Event()
+
+        async def delayed_store_failure(_store):
+            started.set()
+            await gate.wait()
+            raise OSError("synthetic notification store error")
+
+        with patch.object(NotificationStore, "async_load", delayed_store_failure):
+            setup_task = asyncio.create_task(self.hass.config_entries.async_setup(self.entry.entry_id))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            await asyncio.wait_for(setup_task, timeout=2)
+
+            self.engine = self.entry.runtime_data
+            self.notifications = self.hass.data[DOMAIN + "_notifications"]
+            self.assertEqual(self.notifications.snapshot()["status"], "starting")
+            self.assertTrue(self.engine.config["enabled"])
+            self.assertEqual(len(self.engine.config["rules"]), 1)
+
+            gate.set()
+            await self.notifications.load_task
+
+        self.assertEqual(self.notifications.snapshot()["status"], "configuration_error")
+        self.calls.clear()
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual(self.calls, [(self.devices[1]["alarm"], "fire")])
+
+    async def test_uncertain_forwarding_journal_does_not_hide_independent_notifications(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_fire_b", "event": "fire", "source": self.devices[1], "enabled": True},
+            {"id": "notify_fire_c", "event": "fire", "source": self.devices[2], "enabled": True},
+        ]}, notifications.revision)
+
+        # The forwarding engine must retain its global safety guard, while an
+        # unrelated source without its own reservation remains notifiable.
+        self.engine.reservations.uncertain = True
+        self.assertTrue(self.engine.source_is_echo_blocked(self.devices[2]["device"]))
+        self.report(2, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["source_entity"] for item in received], [self.devices[2]["siren"]])
+
+        # A known reservation for the specific destination still suppresses its echo.
+        self.engine.reservations.records[self.devices[1]["device"]] = [3, 100, "automatic", False, False]
+        self.report(1, "siren", "fire")
+        await self.settle()
+        self.assertEqual([item["source_entity"] for item in received], [self.devices[2]["siren"]])
 
     async def test_websocket_schema_and_registry_changes(self):
         admin = Connection(True)
