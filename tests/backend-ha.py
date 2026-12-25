@@ -1111,6 +1111,34 @@ class MarketplaceTests(unittest.TestCase):
         self.assertIn("interruption-level", actions)
         self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
         self.assertIn("rauchmelder_backend_notification_result", actions)
+        self.assertEqual(blueprint_variables["selected_notify_action"], [])
+
+        action_config = {
+            "id": "demo_notification_action_blueprint",
+            "alias": "Demo Rauchmelder Mobile-App-Aktion",
+            "use_blueprint": {
+                "path": "rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml",
+                "input": {
+                    "notify_service_action": [{"action": "notify.mobile_app_demo_device"}],
+                    "title": "Demo Action Alarm",
+                    "ios_interruption_level": "time-sensitive",
+                },
+            },
+        }
+        action_inputs = BlueprintInputs(blueprint, action_config)
+        action_inputs.validate()
+        action_generated = action_inputs.async_substitute()
+        action_validated = PLATFORM_SCHEMA(action_generated)
+        action_actions = str(action_validated["actions"])
+        action_variables = action_validated["actions"][0]["variables"].variables
+        self.assertEqual(
+            action_variables["selected_notify_action"],
+            [{"action": "notify.mobile_app_demo_device"}],
+        )
+        self.assertIn("selected_notify_action[0].action", action_actions)
+        self.assertIn("notify.mobile_app_", action_actions)
+        self.assertIn("interruption-level", action_actions)
+        self.assertIn("rauchmelder_backend_notification_result", action_actions)
 
         entity_config = {
             "id": "demo_notification_entity_blueprint",
