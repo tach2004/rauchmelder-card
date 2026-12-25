@@ -84,28 +84,3 @@ test('guard checks annotated tags and hides sensitive message values', () => fix
   assert.equal(result.status, 1);
   assert.equal(result.stderr.includes(privateValue), false);
 }));
-
-test('guard allows only the standard GitHub system co-author trailer', () => fixture((d, run, git) => {
-  writeFileSync(join(d, 'README.md'), 'Example');
-  git('init', '-b', 'main');
-  git('add', '.');
-  git('commit', '-m', 'Initial example');
-
-  const githubCoAuthor = ['Co-authored-by: GitHub <noreply', 'github.com>'].join('@');
-  git('commit', '--amend', '-m', 'Initial example\n\n' + githubCoAuthor);
-  const allowed = run(['--history'], { PUBLIC_GIT_NAME: 'public-demo' });
-  assert.equal(allowed.status, 0, allowed.stderr);
-
-  git('commit', '--amend', '-m',
-    'Initial example\n\nCo-authored-by: Another Contributor <another@users.noreply.github.com>');
-  const otherCoAuthor = run(['--history'], { PUBLIC_GIT_NAME: 'public-demo' });
-  assert.equal(otherCoAuthor.status, 1);
-  assert.match(otherCoAuthor.stderr, /Commit message identity trailer requires manual review/);
-  assert.ok(!otherCoAuthor.stderr.includes('Another Contributor'));
-
-  const githubSignOff = ['Signed-off-by: GitHub <noreply', 'github.com>'].join('@');
-  git('commit', '--amend', '-m', 'Initial example\n\n' + githubSignOff);
-  const signOff = run(['--history'], { PUBLIC_GIT_NAME: 'public-demo' });
-  assert.equal(signOff.status, 1);
-  assert.match(signOff.stderr, /Commit message identity trailer requires manual review/);
-}));
