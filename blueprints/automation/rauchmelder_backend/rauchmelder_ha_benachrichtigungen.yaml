@@ -3,10 +3,12 @@ blueprint:
   description: >-
     Reagiert auf die eigenständigen Benachrichtigungsereignisse des Rauchmelder-Backends.
     Die Alarmvernetzung muss dafür nicht aktiviert oder konfiguriert sein.
-    Wähle entweder eine Notify-Entität für normale Nachrichten oder den klassischen
-    Mobile-App-Dienst, wenn du zusätzliche iOS-Push-Optionen wie Zeitkritisch oder
-    Kritisch verwenden möchtest. Der klassische Dienst bleibt für bestehende
-    Blueprint-Automationen kompatibel.
+    Wähle eine Notify-Entität für normale Nachrichten oder den klassischen
+    Mobile-App-Dienst über den Aktionseditor, wenn du zusätzliche iOS-Push-Optionen
+    wie Zeitkritisch oder Kritisch verwenden möchtest. Bestehende Automationen mit
+    dem bisherigen Texteingabefeld bleiben kompatibel.
+  homeassistant:
+    min_version: "2024.6.0"
   domain: automation
   input:
     notify_entity:
@@ -19,15 +21,33 @@ blueprint:
         entity:
           filter:
             - domain: notify
-    notify_service:
+    notify_service_action:
       name: Klassischer Mobile-App-Dienst (optional)
       description: >-
-        Zum Beispiel notify.mobile_app_dein_geraet. Nur verwenden, wenn keine
-        Notify-Entität gewählt wurde oder zusätzliche iOS-Push-Daten benötigt werden.
-        Vorhandene Automationen mit diesem Eingabefeld bleiben kompatibel.
-      default: ''
+        Öffnet den Home-Assistant-Aktionseditor. Füge genau eine Aktion hinzu und
+        wähle dort den Dienst notify.mobile_app_... aus. Titel, Nachricht und
+        iOS-Push-Daten werden vom Blueprint ergänzt; du musst keine Nachricht
+        oder Dienstkennung eintippen.
+      default: []
       selector:
-        text:
+        action: {}
+    legacy:
+      name: Kompatibilität für bestehende Automationen
+      icon: mdi:history
+      description: >-
+        Nur für bereits angelegte Blueprint-Automationen, die noch den früheren
+        Texteingabewert notify_service verwenden. Neue Automationen verwenden
+        den Aktionseditor oben.
+      collapsed: true
+      input:
+        notify_service:
+          name: Alter Mobile-App-Dienst (Bestandsautomation)
+          description: >-
+            Veraltetes Texteingabefeld zur Kompatibilität mit bereits bestehenden
+            Automationen. Für neue Automationen den Aktionseditor verwenden.
+          default: ''
+          selector:
+            text:
     ios_interruption_level:
       name: iOS-Unterbrechungsstufe
       description: >-
@@ -66,6 +86,7 @@ action:
   - variables:
       alarm_title: !input title
       selected_notify_entity: !input notify_entity
+      selected_notify_action: !input notify_service_action
       selected_notify_service: !input notify_service
       selected_interruption_level: !input ios_interruption_level
       alarm_message: >-
@@ -98,6 +119,38 @@ action:
               event_id: "{{ trigger.event.data.event_id }}"
               outcome: sent
               target: "{{ selected_notify_entity }}"
+      - conditions:
+          - condition: template
+            value_template: >-
+              {{
+                selected_notify_action | length == 1
+                and selected_notify_action[0].action is defined
+                and selected_notify_action[0].action is string
+                and selected_notify_action[0].action.startswith('notify.mobile_app_')
+              }}
+        sequence:
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ selected_interruption_level != 'standard' }}"
+                sequence:
+                  - service: "{{ selected_notify_action[0].action }}"
+                    data:
+                      title: "{{ alarm_title }}"
+                      message: "{{ alarm_message }}"
+                      data:
+                        push:
+                          interruption-level: "{{ selected_interruption_level }}"
+            default:
+              - service: "{{ selected_notify_action[0].action }}"
+                data:
+                  title: "{{ alarm_title }}"
+                  message: "{{ alarm_message }}"
+          - event: rauchmelder_backend_notification_result
+            event_data:
+              event_id: "{{ trigger.event.data.event_id }}"
+              outcome: sent
+              target: "{{ selected_notify_action[0].action }}"
       - conditions:
           - condition: template
             value_template: "{{ selected_notify_service is string and selected_notify_service | length > 0 }}"
