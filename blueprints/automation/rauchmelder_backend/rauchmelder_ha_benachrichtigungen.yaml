@@ -3,15 +3,57 @@ blueprint:
   description: >-
     Reagiert auf die eigenständigen Benachrichtigungsereignisse des Rauchmelder-Backends.
     Die Alarmvernetzung muss dafür nicht aktiviert oder konfiguriert sein.
+    Wähle entweder eine Notify-Entität für normale Nachrichten oder den klassischen
+    Mobile-App-Dienst, wenn du zusätzliche iOS-Push-Optionen wie Zeitkritisch oder
+    Kritisch verwenden möchtest. Der klassische Dienst bleibt für bestehende
+    Blueprint-Automationen kompatibel.
   domain: automation
   input:
+    notify_entity:
+      name: Notify-Entität (empfohlen)
+      description: >-
+        Eine Home-Assistant-Notify-Entität für normale Nachrichten.
+        Wenn eine Entität gewählt ist, hat sie Vorrang vor dem klassischen Dienst.
+      default: ''
+      selector:
+        entity:
+          filter:
+            - domain: notify
     notify_service:
-      name: Benachrichtigungsdienst
-      description: Zum Beispiel notify.mobile_app_dein_geraet.
+      name: Klassischer Mobile-App-Dienst (optional)
+      description: >-
+        Zum Beispiel notify.mobile_app_dein_geraet. Nur verwenden, wenn keine
+        Notify-Entität gewählt wurde oder zusätzliche iOS-Push-Daten benötigt werden.
+        Vorhandene Automationen mit diesem Eingabefeld bleiben kompatibel.
+      default: ''
       selector:
         text:
+    ios_interruption_level:
+      name: iOS-Unterbrechungsstufe
+      description: >-
+        Wird nur beim klassischen Mobile-App-Dienst verwendet. Zeitkritisch kann
+        Fokus durchbrechen, wenn iOS es für Home Assistant erlaubt. Kritisch benötigt
+        die Berechtigung für kritische Hinweise in iOS und kann Fokus sowie Stummmodus
+        übergehen.
+      default: standard
+      selector:
+        select:
+          options:
+            - label: Standard
+              value: standard
+            - label: Passiv
+              value: passive
+            - label: Aktiv
+              value: active
+            - label: Zeitkritisch
+              value: time-sensitive
+            - label: Kritisch
+              value: critical
     title:
-      name: Titel
+      name: Titel (Überschrift)
+      description: >-
+        Die Überschrift der Push-Nachricht und der persistenten Home-Assistant-Mitteilung.
+        Der Nachrichtentext mit Meldername und Ereignis wird automatisch erzeugt.
       default: Rauchmelder-Alarm
       selector:
         text:
@@ -23,6 +65,9 @@ trigger:
 action:
   - variables:
       alarm_title: !input title
+      selected_notify_entity: !input notify_entity
+      selected_notify_service: !input notify_service
+      selected_interruption_level: !input ios_interruption_level
       alarm_message: >-
         {{ trigger.event.data.source_name }} meldet
         {{ {
@@ -37,9 +82,48 @@ action:
       title: "{{ alarm_title }}"
       message: "{{ alarm_message }}"
       notification_id: "rauchmelder_{{ trigger.event.data.event_id }}"
-  - service: !input notify_service
-    data:
-      title: "{{ alarm_title }}"
-      message: "{{ alarm_message }}"
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ selected_notify_entity is string and selected_notify_entity | length > 0 }}"
+        sequence:
+          - action: notify.send_message
+            target:
+              entity_id: "{{ selected_notify_entity }}"
+            data:
+              title: "{{ alarm_title }}"
+              message: "{{ alarm_message }}"
+          - event: rauchmelder_backend_notification_result
+            event_data:
+              event_id: "{{ trigger.event.data.event_id }}"
+              outcome: sent
+              target: "{{ selected_notify_entity }}"
+      - conditions:
+          - condition: template
+            value_template: "{{ selected_notify_service is string and selected_notify_service | length > 0 }}"
+        sequence:
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ selected_interruption_level != 'standard' }}"
+                sequence:
+                  - service: "{{ selected_notify_service }}"
+                    data:
+                      title: "{{ alarm_title }}"
+                      message: "{{ alarm_message }}"
+                      data:
+                        push:
+                          interruption-level: "{{ selected_interruption_level }}"
+            default:
+              - service: "{{ selected_notify_service }}"
+                data:
+                  title: "{{ alarm_title }}"
+                  message: "{{ alarm_message }}"
+          - event: rauchmelder_backend_notification_result
+            event_data:
+              event_id: "{{ trigger.event.data.event_id }}"
+              outcome: sent
+              target: "{{ selected_notify_service }}"
+    default: []
 mode: parallel
 max: 20
