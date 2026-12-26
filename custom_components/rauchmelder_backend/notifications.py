@@ -37,19 +37,23 @@ PANEL_IDLE = {"disarmed", "armed_home", "armed_away", "armed_night", "armed_vaca
 # Only actions which can have caused a siren command suppress a notification.
 # A query is read-only and must not hide a genuine alarm reported in its reply.
 SIREN_ECHO_RESERVATION_KINDS = {
-    "automatic", "failed", "legacy", "reset", "stopping", "manual",
+    "automatic", "failed", "legacy", "reset", "stopping",
 }
+SUPPRESSION_REASONS = SIREN_ECHO_RESERVATION_KINDS
 RULE = vol.Schema({
     vol.Required("id"): identifier,
     vol.Required("event"): vol.In(KINDS),
     vol.Required("enabled"): bool,
+    vol.Optional("ios_interruption_level", default="inherit"): vol.In(
+        {"inherit", "standard", "passive", "active", "time-sensitive", "critical"}
+    ),
     vol.Required("source"): vol.Any(DEVICE, vol.All(str, vol.Match(r"^alarm_control_panel\.[a-z0-9_]{1,200}$"))),
 })
 SETTINGS = vol.Schema({
     vol.Required("enabled"): bool,
     vol.Required("rules"): vol.All([RULE], vol.Length(max=256)),
 })
-HISTORY_STATUSES = {"pending", "sent", "unconfirmed"}
+HISTORY_STATUSES = {"pending", "sent", "unconfirmed", "suppressed"}
 
 
 def source_entity(rule):
@@ -96,6 +100,11 @@ def _valid_history_item(item):
         and item.get("status") in HISTORY_STATUSES
         and (item.get("target") is None or isinstance(item.get("target"), str))
         and (item.get("reported_at") is None or isinstance(item.get("reported_at"), str))
+        and type(item.get("manual", False)) is bool
+        and (
+            (item.get("status") == "suppressed" and item.get("suppression_reason") in SUPPRESSION_REASONS)
+            or (item.get("status") != "suppressed" and item.get("suppression_reason") is None)
+        )
     )
 
 
@@ -258,6 +267,7 @@ class Notifications:
             if new.state != expected or not valid_source(self.hass, rule):
                 continue
             source = rule["source"]
+            reservation = None
             if kind == "smoke":
                 if old.state != "off" and old.state not in UNKNOWN_SMOKE_PREDECESSORS:
                     continue
@@ -270,6 +280,25 @@ class Notifications:
                 # returned by the queried device.
                 reservation = self.reservations.records.get(source["device"])
                 if reservation and reservation[2] in SIREN_ECHO_RESERVATION_KINDS:
+                    event_id = uuid4().hex
+                    friendly = new.attributes.get("friendly_name") or new.entity_id
+                    device_name = source.get("device")
+                    self.history.appendleft({
+                        "event_id": event_id,
+                        "event_type": kind,
+                        "source_entity": new.entity_id,
+                        "source_name": friendly,
+                        "source_device": device_name,
+                        "source_state": new.state,
+                        "occurred_at": new.last_changed.isoformat(),
+                        "status": "suppressed",
+                        "target": None,
+                        "reported_at": None,
+                        "suppression_reason": reservation[2],
+                        "manual": False,
+                    })
+                    self._schedule_history_save()
+                    self.publish()
                     continue
                 previous_rank = RANK.get(old.state)
                 if previous_rank is None:
@@ -296,6 +325,7 @@ class Notifications:
                 "status": "pending",
                 "target": None,
                 "reported_at": None,
+                "manual": bool(reservation and reservation[2] == "manual"),
             }
             self.history.appendleft(record)
             handle = self.hass.loop.call_later(RESULT_TIMEOUT, self.expire_result, event_id)
@@ -308,6 +338,8 @@ class Notifications:
                 "source_device": device_name,
                 "source_state": new.state,
                 "occurred_at": occurred_at,
+                "ios_interruption_level": rule["ios_interruption_level"],
+                "manual": bool(reservation and reservation[2] == "manual"),
             })
             self._schedule_history_save()
             self.publish()

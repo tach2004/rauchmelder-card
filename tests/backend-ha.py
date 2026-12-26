@@ -808,6 +808,9 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.report(1, "siren", "fire")
         await self.settle()
         self.assertEqual(received, [])
+        suppressed = self.notifications.snapshot()["history"][0]
+        self.assertEqual(suppressed["status"], "suppressed")
+        self.assertEqual(suppressed["suppression_reason"], "automatic")
         self.engine.reservations.records.clear()
         self.report(1, "siren", "clear")
         self.report(1, "siren", "fire")
@@ -872,8 +875,10 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
         await notifications.save({"enabled": True, "rules": [
             {"id": "notify_smoke_a", "event": "smoke", "source": self.devices[0], "enabled": True},
-            {"id": "notify_pre_b", "event": "pre_alarm", "source": self.devices[1], "enabled": True},
-            {"id": "notify_fire_b", "event": "fire", "source": self.devices[1], "enabled": True},
+            {"id": "notify_pre_b", "event": "pre_alarm", "source": self.devices[1], "enabled": True,
+             "ios_interruption_level": "active"},
+            {"id": "notify_fire_b", "event": "fire", "source": self.devices[1], "enabled": True,
+             "ios_interruption_level": "critical"},
             {"id": "notify_burglar_b", "event": "burglar", "source": self.devices[1], "enabled": True},
             {"id": "notify_panel", "event": "panel", "source": self.panel, "enabled": True},
         ]}, notifications.revision)
@@ -902,8 +907,11 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
             ["smoke", "pre_alarm", "fire", "fire", "burglar", "panel"],
         )
         self.assertEqual(len(received), 6)
+        self.assertEqual(next(item["ios_interruption_level"] for item in received if item["event_type"] == "pre_alarm"), "active")
+        self.assertEqual(next(item["ios_interruption_level"] for item in received if item["event_type"] == "fire"), "critical")
+        self.assertEqual(received[0]["ios_interruption_level"], "inherit")
 
-    async def test_read_only_query_reservation_does_not_hide_alarm_but_command_echo_does(self):
+    async def test_read_only_query_and_manual_alarm_notify_but_forwarded_echo_is_suppressed(self):
         notifications = self.hass.data[DOMAIN + "_notifications"]
         received = []
         self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
@@ -925,7 +933,13 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.report(3, "siren", "fire")
         await self.settle()
 
-        self.assertEqual([item["source_entity"] for item in received], [self.devices[1]["siren"]])
+        self.assertEqual([item["source_entity"] for item in received],
+                         [self.devices[1]["siren"], self.devices[3]["siren"]])
+        self.assertTrue(received[1]["manual"])
+        history = notifications.snapshot()["history"]
+        suppressed = next(item for item in history if item["status"] == "suppressed")
+        self.assertEqual(suppressed["source_entity"], self.devices[2]["siren"])
+        self.assertEqual(suppressed["suppression_reason"], "automatic")
 
     async def test_notification_pending_history_recovers_as_unconfirmed_after_config_entry_reload(self):
         notifications = self.hass.data[DOMAIN + "_notifications"]
@@ -1109,6 +1123,8 @@ class MarketplaceTests(unittest.TestCase):
         self.assertEqual(blueprint_variables["selected_notify_service"], "notify.demo_device")
         self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
         self.assertIn("interruption-level", actions)
+        self.assertIn("event_interruption_level", actions)
+        self.assertIn("effective_interruption_level", actions)
         self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
         self.assertIn("rauchmelder_backend_notification_result", actions)
         self.assertEqual(blueprint_variables["selected_notify_action"], [])

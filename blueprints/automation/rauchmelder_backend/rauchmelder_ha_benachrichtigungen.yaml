@@ -51,10 +51,9 @@ blueprint:
     ios_interruption_level:
       name: iOS-Unterbrechungsstufe
       description: >-
-        Wird nur beim klassischen Mobile-App-Dienst verwendet. Zeitkritisch kann
-        Fokus durchbrechen, wenn iOS es für Home Assistant erlaubt. Kritisch benötigt
-        die Berechtigung für kritische Hinweise in iOS und kann Fokus sowie Stummmodus
-        übergehen.
+        Fallback für Regeln, bei denen im Dashboard „Blueprint-Einstellung übernehmen“
+        ausgewählt ist. Eine abweichende Stufe der jeweiligen Benachrichtigungsregel
+        hat Vorrang. Wird nur beim klassischen Mobile-App-Dienst verwendet.
       default: standard
       selector:
         select:
@@ -89,6 +88,9 @@ action:
       selected_notify_action: !input notify_service_action
       selected_notify_service: !input notify_service
       selected_interruption_level: !input ios_interruption_level
+      event_interruption_level: "{{ trigger.event.data.get('ios_interruption_level', 'inherit') }}"
+      effective_interruption_level: >-
+        {{ selected_interruption_level if event_interruption_level == 'inherit' else event_interruption_level }}
       alarm_message: >-
         {{ trigger.event.data.source_name }} meldet
         {{ {
@@ -132,7 +134,7 @@ action:
           - choose:
               - conditions:
                   - condition: template
-                    value_template: "{{ selected_interruption_level != 'standard' }}"
+                    value_template: "{{ effective_interruption_level != 'standard' }}"
                 sequence:
                   - service: "{{ selected_notify_action[0].action }}"
                     data:
@@ -140,7 +142,7 @@ action:
                       message: "{{ alarm_message }}"
                       data:
                         push:
-                          interruption-level: "{{ selected_interruption_level }}"
+                          interruption-level: "{{ effective_interruption_level }}"
             default:
               - service: "{{ selected_notify_action[0].action }}"
                 data:
@@ -158,7 +160,7 @@ action:
           - choose:
               - conditions:
                   - condition: template
-                    value_template: "{{ selected_interruption_level != 'standard' }}"
+                    value_template: "{{ effective_interruption_level != 'standard' }}"
                 sequence:
                   - service: "{{ selected_notify_service }}"
                     data:
@@ -166,7 +168,7 @@ action:
                       message: "{{ alarm_message }}"
                       data:
                         push:
-                          interruption-level: "{{ selected_interruption_level }}"
+                          interruption-level: "{{ effective_interruption_level }}"
             default:
               - service: "{{ selected_notify_service }}"
                 data:

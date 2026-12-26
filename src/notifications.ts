@@ -1,7 +1,8 @@
 namespace Rauchmelder {
   export type NotificationKind = 'smoke'|'pre_alarm'|'fire'|'burglar'|'panel';
   type NotificationDevice = {device:string; smoke:string; siren:string; alarm:string};
-  type NotificationRule = {id:string; event:NotificationKind; source:string|NotificationDevice; enabled:boolean};
+  export type NotificationInterruptionLevel = 'inherit'|'standard'|'passive'|'active'|'time-sensitive'|'critical';
+  type NotificationRule = {id:string; event:NotificationKind; source:string|NotificationDevice; enabled:boolean; ios_interruption_level:NotificationInterruptionLevel};
   export type NotificationSettings = {enabled:boolean; rules:NotificationRule[]};
   type NotificationSnapshot = {revision:string; config:NotificationSettings; status:string};
 
@@ -153,7 +154,11 @@ namespace Rauchmelder {
       checkbox.type='checkbox';checkbox.checked=draft.enabled;
       checkbox.addEventListener('change',()=>{draft.enabled=checkbox.checked;});
       master.append(checkbox,document.createTextNode('HA-Benachrichtigungen installationsweit aktivieren'));
-      this.view.append(master,el('p','hint','Unabhängig von der automatischen Alarmvernetzung. Änderungen an Weiterleitungsregeln beeinflussen diese Einstellungen nicht.'));
+      this.view.append(
+        master,
+        el('p','hint','Unabhängig von der automatischen Alarmvernetzung. Änderungen an Weiterleitungsregeln beeinflussen diese Einstellungen nicht.'),
+        el('p','hint','Eine einzige Automation aus dem Benachrichtigungs-Blueprint genügt. Sie verarbeitet alle aktivierten Benachrichtigungsregeln. Die iOS-Unterbrechungsstufe wird je Regel festgelegt; „Blueprint-Einstellung übernehmen“ verwendet die Vorgabe aus der Automation.')
+      );
       for(const rule of draft.rules) {
         const row=el('fieldset','section-body');
         row.append(el('legend','', 'Benachrichtigungsregel'));
@@ -184,6 +189,17 @@ namespace Rauchmelder {
         source.addEventListener('change',()=>{rule.source=panel?source.value:devices.get(source.value)||'';});
         const sourceLabel=el('label','field');sourceLabel.append(document.createTextNode('Quellmelder / Alarmanlage'),source);
         row.append(sourceLabel);
+        const interruption=el('select');
+        const levels:[NotificationInterruptionLevel,string][]=[
+          ['inherit','Blueprint-Einstellung übernehmen'],['standard','Standard'],['passive','Passiv'],
+          ['active','Aktiv'],['time-sensitive','Zeitkritisch'],['critical','Kritisch']
+        ];
+        for(const [id,label] of levels){const option=el('option','',label);option.value=id;interruption.append(option);}
+        interruption.value=rule.ios_interruption_level??'inherit';
+        interruption.addEventListener('change',()=>{rule.ios_interruption_level=interruption.value as NotificationInterruptionLevel;});
+        const interruptionLabel=el('label','field');
+        interruptionLabel.append(document.createTextNode('iOS-Unterbrechungsstufe'),interruption);
+        row.append(interruptionLabel);
         const enabled=el('label','check'), active=el('input');active.type='checkbox';active.checked=rule.enabled;
         active.addEventListener('change',()=>{rule.enabled=active.checked;});
         enabled.append(active,document.createTextNode('Regel aktivieren'));row.append(enabled);
@@ -196,7 +212,7 @@ namespace Rauchmelder {
         const first=devices.values().next().value;
         const panel=config.alarm_panel;
         if(!first&&!panel)return;
-        draft.rules.push({id:crypto.randomUUID(),event:first?'smoke':'panel',source:first||panel!,enabled:false});
+        draft.rules.push({id:crypto.randomUUID(),event:first?'smoke':'panel',source:first||panel!,enabled:false,ios_interruption_level:'inherit'});
         this.render();
       }),save,button('Konfiguration neu laden',()=>this.reload()));
       if(this.saving) this.view.append(el('p','hint','Speichern …'));
@@ -214,9 +230,11 @@ namespace Rauchmelder {
     source_device?:string|null;
     source_state:string;
     occurred_at:string;
-    status:'pending'|'sent'|'unconfirmed';
+    status:'pending'|'sent'|'unconfirmed'|'suppressed';
     target?:string|null;
     reported_at?:string|null;
+    suppression_reason?:'automatic'|'failed'|'legacy'|'reset'|'stopping'|null;
+    manual?:boolean;
   };
   export type NotificationDashboardSnapshot = {
     revision:string;
@@ -248,7 +266,15 @@ namespace Rauchmelder {
   const notificationResultLabels:Record<NotificationHistoryItem['status'],string> = {
     pending:'Notify-Aufruf ausstehend',
     sent:'Notify-Service erfolgreich ausgeführt',
-    unconfirmed:'Keine Erfolgsrückmeldung erhalten'
+    unconfirmed:'Keine Erfolgsrückmeldung erhalten',
+    suppressed:'Benachrichtigung unterdrückt'
+  };
+  const notificationSuppressionMessages:Record<string,string> = {
+    automatic:'Rückmeldung eines automatisch weitergeleiteten Alarms – Echo-Schutz verhindert eine doppelte Benachrichtigung.',
+    failed:'Ein vorheriger Sirenenbefehl konnte nicht sicher bestätigt werden – die Meldung wird vorsorglich unterdrückt.',
+    legacy:'Ein älterer Sirenenbefehl ist noch nicht eindeutig abgeschlossen – die Meldung wird vorsorglich unterdrückt.',
+    reset:'Ein zurückgesetzter Sirenenbefehl ist noch nicht eindeutig abgeschlossen – die Meldung wird vorsorglich unterdrückt.',
+    stopping:'Ein Sirenen-Stopp ist noch nicht eindeutig abgeschlossen – die Meldung wird vorsorglich unterdrückt.'
   };
 
   export class NotificationsConnection {
@@ -342,6 +368,7 @@ namespace Rauchmelder {
       const ruleLabel=count===1?'1 aktivierte Regel':count+' aktivierte Regeln';
       container.append(el('small','',ruleLabel+' · '+(enabled?'installationsweit aktiviert':'installationsweit deaktiviert')));
     }
+    container.append(el('p','hint','Die Regeln legen fest, welche Melder und Ereignisse Benachrichtigungen auslösen. Für HA-Mitteilungen und Push-Nachrichten genügt eine einzige Automation aus dem mitgelieferten Blueprint. Unterdrückte Rückmeldungen automatisch weitergeleiteter Alarme werden hier im Verlauf angezeigt.'));
     const history=snapshot?.history??[];
     if(!history.length) {
       container.append(el('p','hint','Noch keine Benachrichtigungsereignisse.'));
@@ -363,7 +390,9 @@ namespace Rauchmelder {
         new Date(entry.occurred_at).toLocaleString('de-DE');
       item.append(heading,el('p','',(entry.source_name||label(entry.source_entity))+' · '+when));
       if(entry.target) item.append(el('p','', 'Ziel: '+label(entry.target)));
+      if(entry.status==='suppressed') item.append(el('p','hint',notificationSuppressionMessages[entry.suppression_reason??'']??'Die Benachrichtigung wurde zur Vermeidung einer doppelten Meldung unterdrückt.'));
       else if(entry.status==='pending') item.append(el('p','hint','Warte auf Rückmeldung der Blueprint-Automation.'));
+      if(entry.manual) item.append(el('p','hint','Manuell ausgelöster Alarmzustand – die Benachrichtigung wird trotzdem versendet.'));
       if(entry.reported_at) {
         const reported=Number.isNaN(Date.parse(entry.reported_at))?entry.reported_at:new Date(entry.reported_at).toLocaleString('de-DE');
         item.append(el('small','', 'Notify-Rückmeldung: '+reported));
