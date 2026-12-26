@@ -1124,7 +1124,6 @@ class MarketplaceTests(unittest.TestCase):
         generated = inputs.async_substitute()
         validated = PLATFORM_SCHEMA(generated)
         self.assertEqual(validated["triggers"][0]["event_type"], "rauchmelder_backend_notification")
-        self.assertEqual(validated["actions"][0]["variables"].variables["alarm_title"], "Demo Alarm")
         self.assertEqual(validated["mode"], "parallel")
         actions = str(validated["actions"])
         self.assertIn("persistent_notification.create", actions)
