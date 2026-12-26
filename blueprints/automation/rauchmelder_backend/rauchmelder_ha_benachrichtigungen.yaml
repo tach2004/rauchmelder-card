@@ -83,7 +83,47 @@ trigger:
 
 action:
   - variables:
-      alarm_title: !input title
+      notification_event: "{{ trigger.event.data.event_type }}"
+      selected_alarm_title: !input title
+      event_icon: >-
+        {{ {
+          'smoke': '💨',
+          'pre_alarm': '⚠️',
+          'fire': '🔥',
+          'burglar': '🚨',
+          'panel': '🚨'
+        }.get(notification_event, '🚨') }}
+      alarm_title: >-
+        {{ event_icon ~ ' ' ~ selected_alarm_title }}
+      notification_source_heading: >-
+        {{ '📍 Auslösende Alarmanlage' if notification_event == 'panel' else '📍 Auslösender Melder' }}
+      smoke_detection_status: >-
+        {{ {
+          'on': 'Rauch erkannt',
+          'off': 'Kein Rauch erkannt',
+          'unknown': 'Unbekannt',
+          'unavailable': 'Nicht verfügbar'
+        }.get(trigger.event.data.smoke_state | default('unknown'), 'Unbekannt') }}
+      notification_details: >-
+        {{ {
+          'smoke': '💨 Rauch-Erkennung: **Rauch erkannt**',
+          'pre_alarm': '⚠️ Sirenenstatus: **Voralarm**\n\n💨 Rauch-Erkennung: **' ~ smoke_detection_status ~ '**',
+          'fire': '🔥 Sirenenstatus: **Feueralarm**\n\n💨 Rauch-Erkennung: **' ~ smoke_detection_status ~ '**',
+          'burglar': '🚨 Sirenenstatus: **Einbruchalarm**\n\nℹ️ Quelle: **Der Melder selbst meldet den Sirenenstatus „Einbruchalarm“.**',
+          'panel': '🚨 Alarmstatus in Home Assistant: **Ausgelöst**\n\nℹ️ Auslösung: **Die Alarmanlage wurde in Home Assistant ausgelöst (Zustand „triggered“). Die Rauchmelder geben daraufhin den Alarmton aus.**'
+        }.get(notification_event, '🚨 Alarmstatus: **' ~ notification_event ~ '**') }}
+      notification_details_mobile: >-
+        {{ {
+          'smoke': '💨 Rauch-Erkennung: <b>Rauch erkannt</b>',
+          'pre_alarm': '⚠️ Sirenenstatus: <b>Voralarm</b>\n\n💨 Rauch-Erkennung: <b>' ~ smoke_detection_status ~ '</b>',
+          'fire': '🔥 Sirenenstatus: <b>Feueralarm</b>\n\n💨 Rauch-Erkennung: <b>' ~ smoke_detection_status ~ '</b>',
+          'burglar': '🚨 Sirenenstatus: <b>Einbruchalarm</b>\n\nℹ️ Quelle: <b>Der Melder selbst meldet den Sirenenstatus „Einbruchalarm“.</b>',
+          'panel': '🚨 Alarmstatus in Home Assistant: <b>Ausgelöst</b>\n\nℹ️ Auslösung: <b>Die Alarmanlage wurde in Home Assistant ausgelöst (Zustand „triggered“). Die Rauchmelder geben daraufhin den Alarmton aus.</b>'
+        }.get(notification_event, '🚨 Alarmstatus: <b>' ~ notification_event ~ '</b>') }}
+      notification_source_message: >-
+        {{ notification_source_heading ~ ': **' ~ trigger.event.data.source_name ~ '**' }}
+      notification_source_message_mobile: >-
+        {{ notification_source_heading ~ ': <b>' ~ trigger.event.data.source_name ~ '</b>' }}
       selected_notify_entity: !input notify_entity
       selected_notify_action: !input notify_service_action
       selected_notify_service: !input notify_service
@@ -92,14 +132,9 @@ action:
       effective_interruption_level: >-
         {{ selected_interruption_level if event_interruption_level == 'inherit' else event_interruption_level }}
       alarm_message: >-
-        {{ trigger.event.data.source_name }} meldet
-        {{ {
-          'smoke': 'Rauch erkannt',
-          'pre_alarm': 'Voralarm',
-          'fire': 'Feueralarm',
-          'burglar': 'Einbruchalarm',
-          'panel': 'Alarmanlage ausgelöst'
-        }.get(trigger.event.data.event_type, trigger.event.data.event_type) }}.
+        {{ notification_source_message ~ '\n\n' ~ notification_details }}
+      alarm_message_mobile: >-
+        {{ notification_source_message_mobile ~ '\n\n' ~ notification_details_mobile }}
   - service: persistent_notification.create
     data:
       title: "{{ alarm_title }}"
@@ -115,7 +150,7 @@ action:
               entity_id: "{{ selected_notify_entity }}"
             data:
               title: "{{ alarm_title }}"
-              message: "{{ alarm_message }}"
+              message: "{{ alarm_message_mobile }}"
           - event: rauchmelder_backend_notification_result
             event_data:
               event_id: "{{ trigger.event.data.event_id }}"
@@ -139,7 +174,7 @@ action:
                   - service: "{{ selected_notify_action[0].action }}"
                     data:
                       title: "{{ alarm_title }}"
-                      message: "{{ alarm_message }}"
+                      message: "{{ alarm_message_mobile }}"
                       data:
                         push:
                           interruption-level: "{{ effective_interruption_level }}"
@@ -147,7 +182,7 @@ action:
               - service: "{{ selected_notify_action[0].action }}"
                 data:
                   title: "{{ alarm_title }}"
-                  message: "{{ alarm_message }}"
+                  message: "{{ alarm_message_mobile }}"
           - event: rauchmelder_backend_notification_result
             event_data:
               event_id: "{{ trigger.event.data.event_id }}"
@@ -165,7 +200,7 @@ action:
                   - service: "{{ selected_notify_service }}"
                     data:
                       title: "{{ alarm_title }}"
-                      message: "{{ alarm_message }}"
+                      message: "{{ alarm_message_mobile }}"
                       data:
                         push:
                           interruption-level: "{{ effective_interruption_level }}"
@@ -173,7 +208,7 @@ action:
               - service: "{{ selected_notify_service }}"
                 data:
                   title: "{{ alarm_title }}"
-                  message: "{{ alarm_message }}"
+                  message: "{{ alarm_message_mobile }}"
           - event: rauchmelder_backend_notification_result
             event_data:
               event_id: "{{ trigger.event.data.event_id }}"

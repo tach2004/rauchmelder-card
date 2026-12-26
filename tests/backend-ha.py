@@ -890,6 +890,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.report(1, "siren", "self_test")
         self.report(1, "siren", "pre_alarm")
         self.report(1, "siren", "self_test")
+        self.report(1, "smoke", "on")
         self.report(1, "siren", "fire")
         self.report(1, "siren", "clear")
         # A live alarm after a previously restored state is a real transition;
@@ -910,6 +911,12 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next(item["ios_interruption_level"] for item in received if item["event_type"] == "pre_alarm"), "active")
         self.assertEqual(next(item["ios_interruption_level"] for item in received if item["event_type"] == "fire"), "critical")
         self.assertEqual(received[0]["ios_interruption_level"], "inherit")
+        by_event = {item["event_type"]: item for item in received}
+        self.assertEqual(by_event["pre_alarm"]["source_name"], "Demomelder")
+        self.assertEqual(by_event["pre_alarm"]["smoke_state"], "off")
+        self.assertEqual(by_event["fire"]["smoke_state"], "on")
+        self.assertNotIn("smoke_state", by_event["burglar"])
+        self.assertNotIn("smoke_state", by_event["panel"])
 
     async def test_read_only_query_and_manual_alarm_notify_but_forwarded_echo_is_suppressed(self):
         notifications = self.hass.data[DOMAIN + "_notifications"]
@@ -1064,6 +1071,50 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history[2]["target"], "notify.demo_phone")
         self.assertFalse(any(item["status"] == "pending" for item in history))
 
+    async def test_notification_history_reset_clears_only_history_and_preserves_configuration(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        config = {"enabled": True, "rules": [
+            {"id": "notify_smoke_reset", "event": "smoke", "source": self.devices[0], "enabled": True},
+        ]}
+        await notifications.save(config, notifications.revision)
+        self.report(0, "smoke", "on")
+        await self.settle()
+
+        pending = notifications.snapshot()["history"][0]
+        self.assertEqual(pending["status"], "pending")
+        event_id = pending["event_id"]
+        handle = notifications.pending_handles[event_id]
+        stored_config = deepcopy(notifications.config)
+        forwarding_config = deepcopy(self.engine.config)
+        forwarding_journal = deepcopy(self.engine.reservations.records)
+
+        command, schema = self.hass.data["websocket_api"][DOMAIN + "/notifications/reset"]
+        request = schema({"id": 21, "type": DOMAIN + "/notifications/reset", "api": 1})
+        with self.assertRaises(Unauthorized):
+            command(self.hass, Connection(False), request)
+
+        administrator = Connection(True)
+        command(self.hass, administrator, request)
+        await self.settle()
+
+        self.assertEqual(administrator.messages[-1], (21, {"cleared": 1}))
+        self.assertEqual(notifications.snapshot()["history"], [])
+        self.assertEqual(notifications.config, stored_config)
+        self.assertNotIn(event_id, notifications.pending_handles)
+        self.assertTrue(handle.cancelled())
+        stored = await notifications.store.async_load()
+        self.assertEqual(stored["config"], stored_config)
+        self.assertEqual(stored["history"], [])
+        self.assertEqual(self.engine.config, forwarding_config)
+        self.assertEqual(self.engine.reservations.records, forwarding_journal)
+
+        # The independent listener and configuration remain active after reset.
+        self.report(0, "smoke", "off")
+        await self.settle()
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in notifications.snapshot()["history"]], ["smoke"])
+
     async def test_notification_store_failure_preserves_config_and_config_survives_reload(self):
         notifications = self.hass.data[DOMAIN + "_notifications"]
         received = []
@@ -1101,6 +1152,12 @@ class MarketplaceTests(unittest.TestCase):
         from homeassistant.util.yaml import load_yaml_dict
 
         path = Path(__file__).resolve().parents[1] / "blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml"
+        blueprint_source = path.read_text()
+        self.assertIn("Die Alarmanlage wurde in Home Assistant ausgelöst", blueprint_source)
+        self.assertIn("Die Rauchmelder geben daraufhin den Alarmton aus.", blueprint_source)
+        self.assertIn("**Rauch erkannt**", blueprint_source)
+        self.assertIn("<b>Rauch erkannt</b>", blueprint_source)
+        self.assertIn("**Einbruchalarm**", blueprint_source)
         blueprint = Blueprint(load_yaml_dict(path), expected_domain="automation",
                               schema=AUTOMATION_BLUEPRINT_SCHEMA)
         config = {
@@ -1117,13 +1174,18 @@ class MarketplaceTests(unittest.TestCase):
         generated = inputs.async_substitute()
         validated = PLATFORM_SCHEMA(generated)
         self.assertEqual(validated["triggers"][0]["event_type"], "rauchmelder_backend_notification")
-        self.assertEqual(validated["actions"][0]["variables"].variables["alarm_title"], "Demo Alarm")
         self.assertEqual(validated["mode"], "parallel")
         actions = str(validated["actions"])
         self.assertIn("persistent_notification.create", actions)
         blueprint_variables = validated["actions"][0]["variables"].variables
         self.assertEqual(blueprint_variables["selected_notify_service"], "notify.demo_device")
         self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
+        self.assertEqual(blueprint_variables["selected_alarm_title"], "Demo Alarm")
+        for variable in ("notification_event", "event_icon", "notification_source_heading",
+                         "smoke_detection_status", "notification_details", "notification_details_mobile",
+                         "notification_source_message", "notification_source_message_mobile",
+                         "alarm_message", "alarm_message_mobile"):
+            self.assertIn(variable, blueprint_variables)
         self.assertIn("interruption-level", actions)
         self.assertIn("event_interruption_level", blueprint_variables)
         self.assertIn("effective_interruption_level", blueprint_variables)

@@ -1,5 +1,5 @@
 namespace Rauchmelder {
-  export const relayVersion = '0.1.6';
+  export const relayVersion = '0.1.7';
   const protocol = 1;
   const endpoint = 'rauchmelder_backend/';
   export const relayKinds = {

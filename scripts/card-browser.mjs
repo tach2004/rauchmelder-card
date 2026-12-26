@@ -465,7 +465,7 @@ async function testRelayUi(page) {
   });
   assert.ok(result.disabledByDefault&&result.noWriteBeforeSave&&result.linked&&result.stale&&result.isolated&&result.hidden);
   assert.match(result.confirm,/Quelle meldet bereits Alarm/);
-  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.6 · Backend 0\.1\.0/);
+  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.7 · Backend 0\.1\.0/);
   assert.match(result.report,/Teilweise fehlgeschlagen/);
 
   await mount(page,1);
@@ -493,6 +493,7 @@ async function testNotificationDashboard(page) {
   const result=await page.evaluate(async()=>{
     const {card,hass}=window.demo.current;
     const watchers=new Set();
+    const requests=[];
     const snapshot={
       revision:'notify-demo',
       status:'active',
@@ -516,15 +517,41 @@ async function testNotificationDashboard(page) {
     }};
     card.hass=hass;
     await new Promise(resolve=>setTimeout(resolve,0));
+    // The card's startup entity-registry lookup also uses callWS. Install the
+    // reset-only mock after startup so the assertion counts only reset calls.
+    hass.callWS=async request=>{
+      requests.push(request);
+      if(request.type!=='rauchmelder_backend/notifications/reset'||request.api!==1)
+        throw Error('Unexpected request');
+      const cleared=snapshot.history.length;
+      snapshot.history=[];
+      watchers.forEach(receive=>receive(structuredClone(snapshot)));
+      return {cleared};
+    };
     const section=card.shadowRoot.querySelector('.notification-dashboard');
     const active=section?.textContent??'';
     snapshot.history[0].status='unconfirmed';
     watchers.forEach(receive=>receive(structuredClone(snapshot)));
     const unconfirmed=section?.textContent??'';
     const connected=watchers.size===1;
+    const cancel=window.confirm;
+    let confirmationText='';
+    window.confirm=message=>{confirmationText=message;return false;};
+    section.querySelector('[data-action=reset-notification-history]').click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const canceled=requests.length===0;
+    window.confirm=message=>{confirmationText=message;return true;};
+    section.querySelector('[data-action=reset-notification-history]').click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const afterReset=section?.textContent??'';
+    const resetDisabled=section.querySelector('[data-action=reset-notification-history]')?.disabled;
+    const historyEmpty=snapshot.history.length===0;
+    const resetRequests=requests.filter(request=>request.type==='rauchmelder_backend/notifications/reset');
+    window.confirm=cancel;
     card.setConfig({...window.demo.current.config,show_notifications:false});
     const hidden=!card.shadowRoot.querySelector('.notification-dashboard');
-    return {active,unconfirmed,connected,hidden,watchers:watchers.size};
+    return {active,unconfirmed,connected,hidden,watchers:watchers.size,canceled,confirmationText,
+      resetRequests,afterReset,resetDisabled,historyEmpty};
   });
   assert.match(result.active,/Betriebsbereit/);
   assert.match(result.active,/1 aktivierte Regel/);
@@ -533,10 +560,15 @@ async function testNotificationDashboard(page) {
   assert.match(result.active,/Notify-Service erfolgreich ausgeführt/);
   assert.match(result.active,/notify.demo_phone/);
   assert.match(result.unconfirmed,/Keine Erfolgsrückmeldung erhalten/);
+  assert.ok(result.canceled,'Notification history reset must be cancellable: '+JSON.stringify({canceled:result.canceled,requests:result.requests,confirmationText:result.confirmationText}));
+  assert.match(result.confirmationText,/Benachrichtigungsverlauf in dieser Karte/);
+  assert.match(result.confirmationText,/HA-Mitteilungen.*Handy-Pushs.*Alarmvernetzung/);
+  assert.deepEqual(result.resetRequests,[{type:'rauchmelder_backend/notifications/reset',api:1}]);
+  assert.match(result.afterReset,/1 Verlaufseintrag gelöscht/);
+  assert.ok(result.resetDisabled&&result.historyEmpty);
   assert.ok(result.connected&&result.hidden&&result.watchers===0,
     'Notification dashboard must connect independently and release its subscription when hidden');
 }
-
 async function testSirenQueryAndReset(page) {
   for (const width of [1440,390]) {
     await page.viewport(width,844);

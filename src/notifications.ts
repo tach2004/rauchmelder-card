@@ -351,12 +351,56 @@ namespace Rauchmelder {
     }
   }
 
+  export type NotificationResetReport = {cleared:number};
+
+  export function requestNotificationReset(hass:Hass) {
+    if (!hass.callWS) return Promise.reject(Error('Backend nicht verfügbar'));
+    return hass.callWS<NotificationResetReport>({type:'rauchmelder_backend/notifications/reset',api:1});
+  }
+
+  type NotificationDashboardViewState = {
+    state:string;
+    snapshot?:NotificationDashboardSnapshot;
+    hass?:Hass;
+    resetting:boolean;
+    message:string;
+  };
+  const notificationDashboardViewStates = new WeakMap<HTMLElement,NotificationDashboardViewState>();
+
+  async function resetNotificationHistory(container:HTMLElement, viewState:NotificationDashboardViewState) {
+    const hass=viewState.hass;
+    if (!hass?.callWS || viewState.resetting || !viewState.snapshot?.history.length) return;
+    if (!window.confirm('Nur den Benachrichtigungsverlauf in dieser Karte löschen? Benachrichtigungsregeln, HA-Mitteilungen, Handy-Pushs und Alarmvernetzung bleiben unverändert.')) return;
+    viewState.resetting=true;
+    viewState.message='Benachrichtigungsverlauf wird zurückgesetzt …';
+    notificationDashboard(container,viewState.state,viewState.snapshot,viewState.hass);
+    try {
+      const report=await requestNotificationReset(hass);
+      viewState.message=report.cleared===1?'1 Verlaufseintrag gelöscht.':
+        report.cleared===0?'Der Benachrichtigungsverlauf war bereits leer.':
+        report.cleared+' Verlaufseinträge gelöscht.';
+    } catch {
+      viewState.message='Benachrichtigungsverlauf konnte nicht zurückgesetzt werden.';
+    } finally {
+      viewState.resetting=false;
+      notificationDashboard(container,viewState.state,viewState.snapshot,viewState.hass);
+    }
+  }
+
   export function notificationDashboard(
     container:HTMLElement,
     state:string,
     snapshot?:NotificationDashboardSnapshot,
     hass?:Hass
   ) {
+    let viewState=notificationDashboardViewStates.get(container);
+    if (!viewState) {
+      viewState={state,snapshot,hass,resetting:false,message:''};
+      notificationDashboardViewStates.set(container,viewState);
+    }
+    viewState.state=state;
+    viewState.snapshot=snapshot;
+    viewState.hass=hass;
     const open=container.querySelector('details')?.open??true;
     container.replaceChildren(
       el('h2','','HA-Benachrichtigungen'),
@@ -370,6 +414,13 @@ namespace Rauchmelder {
     }
     container.append(el('p','hint','Die Regeln legen fest, welche Melder und Ereignisse Benachrichtigungen auslösen. Für HA-Mitteilungen und Push-Nachrichten genügt eine einzige Automation aus dem mitgelieferten Blueprint. Unterdrückte Rückmeldungen automatisch weitergeleiteter Alarme werden hier im Verlauf angezeigt.'));
     const history=snapshot?.history??[];
+    if(snapshot) {
+      const reset=button('Benachrichtigungsverlauf zurücksetzen',()=>void resetNotificationHistory(container,viewState),'control');
+      reset.dataset.action='reset-notification-history';
+      reset.disabled=!hass?.callWS||viewState.resetting||history.length===0;
+      container.append(reset);
+    }
+    if(viewState.message) container.append(el('p','hint',viewState.message));
     if(!history.length) {
       container.append(el('p','hint','Noch keine Benachrichtigungsereignisse.'));
       return;
@@ -403,4 +454,5 @@ namespace Rauchmelder {
     container.append(details,el('small','',
       'Erfolg bestätigt nur die erfolgreiche Ausführung des HA-Notify-Serviceaufrufs, nicht den tatsächlichen Empfang oder das Lesen auf dem Endgerät.'));
   }
+
 }

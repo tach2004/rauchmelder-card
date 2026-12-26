@@ -9,7 +9,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .alarm_rules import DEVICE, identifier, registry_device
 from .const import DOMAIN
@@ -67,6 +67,17 @@ def valid_source(hass, rule):
         return entry is not None and not entry.disabled_by
     fields = ("smoke",) if rule["event"] == "smoke" else ("siren", "smoke")
     return registry_device(hass, rule["source"], fields)
+
+
+def display_source_name(hass, source, state):
+    """Prefer the physical device's display name over an entity-specific suffix."""
+    if isinstance(source, dict):
+        device = dr.async_get(hass).async_get(source["device"])
+        if device is not None:
+            for name in (device.name_by_user, device.name):
+                if isinstance(name, str) and name.strip():
+                    return name.strip()
+    return state.attributes.get("friendly_name") or state.entity_id
 
 
 def validate(hass, raw, registry=True):
@@ -227,6 +238,27 @@ class Notifications:
                 # change the independent forwarding runtime.
                 _LOGGER.exception("Unable to persist notification history")
 
+    async def reset_history(self):
+        """Clear only notification history while preserving its configuration."""
+        async with self.lock:
+            if self.closed or not self.loaded or self.load_error:
+                raise RuntimeError("notifications unavailable")
+            event_ids = {item["event_id"] for item in self.history}
+            # Persist the empty history before changing in-memory state. Events
+            # arriving during this write are kept and persisted after the lock.
+            await self.store.async_save({"config": self.config, "history": []})
+            if event_ids:
+                self.history = deque(
+                    (item for item in self.history if item["event_id"] not in event_ids),
+                    maxlen=HISTORY_LIMIT,
+                )
+            for event_id in event_ids:
+                handle = self.pending_handles.pop(event_id, None)
+                if handle is not None:
+                    handle.cancel()
+            self.publish()
+            return {"cleared": len(event_ids)}
+
     def _schedule_history_save(self):
         if not self.closed and self.loaded:
             self.hass.async_create_task(
@@ -281,7 +313,7 @@ class Notifications:
                 reservation = self.reservations.records.get(source["device"])
                 if reservation and reservation[2] in SIREN_ECHO_RESERVATION_KINDS:
                     event_id = uuid4().hex
-                    friendly = new.attributes.get("friendly_name") or new.entity_id
+                    friendly = display_source_name(self.hass, source, new)
                     device_name = source.get("device")
                     self.history.appendleft({
                         "event_id": event_id,
@@ -311,8 +343,13 @@ class Notifications:
                 continue
             emitted.add(key)
             event_id = uuid4().hex
-            friendly = new.attributes.get("friendly_name") or new.entity_id
+            friendly = display_source_name(self.hass, source, new)
             device_name = source.get("device") if isinstance(source, dict) else None
+            smoke_state = None
+            if kind in {"pre_alarm", "fire"}:
+                smoke_entity = source.get("smoke") if isinstance(source, dict) else None
+                smoke = self.hass.states.get(smoke_entity) if isinstance(smoke_entity, str) else None
+                smoke_state = smoke.state if smoke is not None else "unavailable"
             occurred_at = new.last_changed.isoformat()
             record = {
                 "event_id": event_id,
@@ -330,7 +367,7 @@ class Notifications:
             self.history.appendleft(record)
             handle = self.hass.loop.call_later(RESULT_TIMEOUT, self.expire_result, event_id)
             self.pending_handles[event_id] = handle
-            self.hass.bus.async_fire(EVENT_NAME, {
+            notification_event = {
                 "event_id": event_id,
                 "event_type": kind,
                 "source_entity": new.entity_id,
@@ -340,7 +377,10 @@ class Notifications:
                 "occurred_at": occurred_at,
                 "ios_interruption_level": rule["ios_interruption_level"],
                 "manual": bool(reservation and reservation[2] == "manual"),
-            })
+            }
+            if smoke_state is not None:
+                notification_event["smoke_state"] = smoke_state
+            self.hass.bus.async_fire(EVENT_NAME, notification_event)
             self._schedule_history_save()
             self.publish()
 
