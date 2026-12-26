@@ -96,7 +96,7 @@ action:
       alarm_title: >-
         {{ event_icon ~ ' ' ~ selected_alarm_title }}
       notification_source_heading: >-
-        {{ '📍 Auslösende Alarmanlage' if notification_event == 'panel' else '📍 Auslösender Melder' }}
+        {{ '📍 Alarmanlage' if notification_event == 'panel' else '📍 Melder' }}
       smoke_detection_status: >-
         {{ {
           'on': 'Rauch erkannt',
@@ -124,8 +124,8 @@ action:
           'smoke': '💨 Rauch-Erkennung: 𝗥𝗮𝘂𝗰𝗵 𝗲𝗿𝗸𝗮𝗻𝗻𝘁',
           'pre_alarm': '⚠️ Sirenenstatus: 𝗩𝗼𝗿𝗮𝗹𝗮𝗿𝗺\n\n💨 Rauch-Erkennung: ' ~ smoke_detection_status_mobile,
           'fire': '🔥 Sirenenstatus: 𝗙𝗲𝘂𝗲𝗿𝗮𝗹𝗮𝗿𝗺\n\n💨 Rauch-Erkennung: ' ~ smoke_detection_status_mobile,
-          'burglar': '🚨 Sirenenstatus: 𝗘𝗶𝗻𝗯𝗿𝘂𝗰𝗵𝗮𝗹𝗮𝗿𝗺\n\nℹ️ Quelle: 𝗗𝗲𝗿 𝗠𝗲𝗹𝗱𝗲𝗿 𝘀𝗲𝗹𝗯𝘀𝘁 𝗺𝗲𝗹𝗱𝗲𝘁 𝗱𝗲𝗻 𝗦𝗶𝗿𝗲𝗻𝗲𝗻𝘀𝘁𝗮𝘁𝘂𝘀 „𝗘𝗶𝗻𝗯𝗿𝘂𝗰𝗵𝗮𝗹𝗮𝗿𝗺“.',
-          'panel': '🚨 Alarmstatus in Home Assistant: 𝗔𝘂𝘀𝗴𝗲𝗹𝗼̈𝘀𝘁\n\nℹ️ Auslösung: 𝗗𝗶𝗲 𝗔𝗹𝗮𝗿𝗺𝗮𝗻𝗹𝗮𝗴𝗲 𝘄𝘂𝗿𝗱𝗲 𝗶𝗻 𝗛𝗼𝗺𝗲 𝗔𝘀𝘀𝗶𝘀𝘁𝗮𝗻𝘁 𝗮𝘂𝘀𝗴𝗲𝗹𝗼̈𝘀𝘁 (𝗭𝘂𝘀𝘁𝗮𝗻𝗱 „𝘁𝗿𝗶𝗴𝗴𝗲𝗿𝗲𝗱“). 𝗗𝗶𝗲 𝗥𝗮𝘂𝗰𝗵𝗺𝗲𝗹𝗱𝗲𝗿 𝗴𝗲𝗯𝗲𝗻 𝗱𝗮𝗿𝗮𝘂𝗳𝗵𝗶𝗻 𝗱𝗲𝗻 𝗔𝗹𝗮𝗿𝗺𝘁𝗼𝗻 𝗮𝘂𝘀.'
+          'burglar': '🚨 Sirenenstatus: 𝗘𝗶𝗻𝗯𝗿𝘂𝗰𝗵𝗮𝗹𝗮𝗿𝗺\n\nℹ️ Quelle: 𝗗𝗲𝗿  𝘀𝗲𝗹𝗯𝘀𝘁 𝗺𝗲𝗹𝗱𝗲𝘁 𝗱𝗲𝗻 𝗦𝗶𝗿𝗲𝗻𝗲𝗻𝘀𝘁𝗮𝘁𝘂𝘀 „𝗘𝗶𝗻𝗯𝗿𝘂𝗰𝗵𝗮𝗹𝗮𝗿𝗺“.',
+          'panel': '🚨 Alarmstatus in Home Assistant: 𝗔𝘂𝘀𝗴𝗲𝗹𝗼̈𝘀𝘁\n\nℹ️ Auslösung: 𝗗𝗶𝗲 𝗔𝗹𝗮𝗿𝗺𝗮𝗻𝗹𝗮𝗴𝗲 𝘄𝘂𝗿𝗱𝗲 𝗶𝗻 𝗛𝗼𝗺𝗲 𝗔𝘀𝘀𝗶𝘀𝘁𝗮𝗻𝘁 𝗮𝘂𝘀𝗴𝗲𝗹𝗼̈𝘀𝘁 (𝗭𝘂𝘀𝘁𝗮𝗻𝗱 „𝘁𝗿𝗶𝗴𝗴𝗲𝗿𝗲𝗱“). 𝗗𝗶𝗲 𝗥𝗮𝘂𝗰𝗵 𝗴𝗲𝗯𝗲𝗻 𝗱𝗮𝗿𝗮𝘂𝗳𝗵𝗶𝗻 𝗱𝗲𝗻 𝗔𝗹𝗮𝗿𝗺𝘁𝗼𝗻 𝗮𝘂𝘀.'
         }.get(notification_event, '🚨 Alarmstatus: ' ~ notification_event) }}
       notification_source_message: >-
         {{ notification_source_heading ~ ': **' ~ trigger.event.data.source_name ~ '**' }}
