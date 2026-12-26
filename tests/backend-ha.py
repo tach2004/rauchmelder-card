@@ -1156,7 +1156,9 @@ class MarketplaceTests(unittest.TestCase):
         self.assertIn("Die Alarmanlage wurde in Home Assistant ausgelöst", blueprint_source)
         self.assertIn("Die Rauchmelder geben daraufhin den Alarmton aus.", blueprint_source)
         self.assertIn("**Rauch erkannt**", blueprint_source)
-        self.assertIn("<b>Rauch erkannt</b>", blueprint_source)
+        self.assertIn("𝗥𝗮𝘂𝗰𝗵 𝗲𝗿𝗸𝗮𝗻𝗻𝘁", blueprint_source)
+        self.assertNotIn("<b>", blueprint_source)
+        self.assertNotIn("</b>", blueprint_source)
         self.assertIn("**Einbruchalarm**", blueprint_source)
         blueprint = Blueprint(load_yaml_dict(path), expected_domain="automation",
                               schema=AUTOMATION_BLUEPRINT_SCHEMA)
@@ -1182,8 +1184,10 @@ class MarketplaceTests(unittest.TestCase):
         self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
         self.assertEqual(blueprint_variables["selected_alarm_title"], "Demo Alarm")
         for variable in ("notification_event", "event_icon", "notification_source_heading",
-                         "smoke_detection_status", "notification_details", "notification_details_mobile",
-                         "notification_source_message", "notification_source_message_mobile",
+                         "smoke_detection_status", "smoke_detection_status_mobile",
+                         "notification_details", "notification_details_mobile",
+                         "notification_source_name_mobile", "notification_source_message",
+                         "notification_source_message_mobile",
                          "alarm_message", "alarm_message_mobile"):
             self.assertIn(variable, blueprint_variables)
         self.assertIn("interruption-level", actions)
