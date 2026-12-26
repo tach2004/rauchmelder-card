@@ -88,7 +88,7 @@ action:
       selected_notify_action: !input notify_service_action
       selected_notify_service: !input notify_service
       selected_interruption_level: !input ios_interruption_level
-      event_interruption_level: "{{ trigger.event.data.get('ios_interruption_level', 'inherit') }}"
+      event_interruption_level: "{{ trigger.event.data.ios_interruption_level | default('inherit') }}"
       effective_interruption_level: >-
         {{ selected_interruption_level if event_interruption_level == 'inherit' else event_interruption_level }}
       alarm_message: >-
