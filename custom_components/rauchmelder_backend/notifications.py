@@ -238,6 +238,27 @@ class Notifications:
                 # change the independent forwarding runtime.
                 _LOGGER.exception("Unable to persist notification history")
 
+    async def reset_history(self):
+        """Clear only notification history while preserving its configuration."""
+        async with self.lock:
+            if self.closed or not self.loaded or self.load_error:
+                raise RuntimeError("notifications unavailable")
+            event_ids = {item["event_id"] for item in self.history}
+            # Persist the empty history before changing in-memory state. Events
+            # arriving during this write are kept and persisted after the lock.
+            await self.store.async_save({"config": self.config, "history": []})
+            if event_ids:
+                self.history = deque(
+                    (item for item in self.history if item["event_id"] not in event_ids),
+                    maxlen=HISTORY_LIMIT,
+                )
+            for event_id in event_ids:
+                handle = self.pending_handles.pop(event_id, None)
+                if handle is not None:
+                    handle.cancel()
+            self.publish()
+            return {"cleared": len(event_ids)}
+
     def _schedule_history_save(self):
         if not self.closed and self.loaded:
             self.hass.async_create_task(

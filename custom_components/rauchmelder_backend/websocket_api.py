@@ -134,6 +134,23 @@ async def notifications_save(hass, connection, msg):
 
 
 
+@websocket_api.websocket_command({"type": DOMAIN + "/notifications/reset", vol.Required("api"): int})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def notifications_reset(hass, connection, msg):
+    if msg["api"] != API:
+        connection.send_error(msg["id"], "incompatible_version", "Incompatible API version")
+        return
+    if (runtime := notification_backend(hass, connection, msg)) is None:
+        return
+    try:
+        result = await runtime.reset_history()
+    except Exception:
+        connection.send_error(msg["id"], "backend_unavailable", "Unable to reset notification history")
+    else:
+        connection.send_result(msg["id"], result)
+
+
 def register(hass):
-    for command in (subscribe, save, reset, notifications_subscribe, notifications_save):
+    for command in (subscribe, save, reset, notifications_subscribe, notifications_save, notifications_reset):
         websocket_api.async_register_command(hass, command)

@@ -1071,6 +1071,50 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history[2]["target"], "notify.demo_phone")
         self.assertFalse(any(item["status"] == "pending" for item in history))
 
+    async def test_notification_history_reset_clears_only_history_and_preserves_configuration(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        config = {"enabled": True, "rules": [
+            {"id": "notify_smoke_reset", "event": "smoke", "source": self.devices[0], "enabled": True},
+        ]}
+        await notifications.save(config, notifications.revision)
+        self.report(0, "smoke", "on")
+        await self.settle()
+
+        pending = notifications.snapshot()["history"][0]
+        self.assertEqual(pending["status"], "pending")
+        event_id = pending["event_id"]
+        handle = notifications.pending_handles[event_id]
+        stored_config = deepcopy(notifications.config)
+        forwarding_config = deepcopy(self.engine.config)
+        forwarding_journal = deepcopy(self.engine.reservations.records)
+
+        command, schema = self.hass.data["websocket_api"][DOMAIN + "/notifications/reset"]
+        request = schema({"id": 21, "type": DOMAIN + "/notifications/reset", "api": 1})
+        with self.assertRaises(Unauthorized):
+            command(self.hass, Connection(False), request)
+
+        administrator = Connection(True)
+        command(self.hass, administrator, request)
+        await self.settle()
+
+        self.assertEqual(administrator.messages[-1], (21, {"cleared": 1}))
+        self.assertEqual(notifications.snapshot()["history"], [])
+        self.assertEqual(notifications.config, stored_config)
+        self.assertNotIn(event_id, notifications.pending_handles)
+        self.assertTrue(handle.cancelled())
+        stored = await notifications.store.async_load()
+        self.assertEqual(stored["config"], stored_config)
+        self.assertEqual(stored["history"], [])
+        self.assertEqual(self.engine.config, forwarding_config)
+        self.assertEqual(self.engine.reservations.records, forwarding_journal)
+
+        # The independent listener and configuration remain active after reset.
+        self.report(0, "smoke", "off")
+        await self.settle()
+        self.report(0, "smoke", "on")
+        await self.settle()
+        self.assertEqual([item["event_type"] for item in notifications.snapshot()["history"]], ["smoke"])
+
     async def test_notification_store_failure_preserves_config_and_config_survives_reload(self):
         notifications = self.hass.data[DOMAIN + "_notifications"]
         received = []
