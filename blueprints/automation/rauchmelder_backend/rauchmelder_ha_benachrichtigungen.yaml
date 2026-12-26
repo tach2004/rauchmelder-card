@@ -112,18 +112,96 @@ action:
           'burglar': '🚨 Sirenenstatus: **Einbruchalarm**\n\nℹ️ Quelle: **Der Melder selbst meldet den Sirenenstatus „Einbruchalarm“.**',
           'panel': '🚨 Alarmstatus in Home Assistant: **Ausgelöst**\n\nℹ️ Auslösung: **Die Alarmanlage wurde in Home Assistant ausgelöst (Zustand „triggered“). Die Rauchmelder geben daraufhin den Alarmton aus.**'
         }.get(notification_event, '🚨 Alarmstatus: **' ~ notification_event ~ '**') }}
+      smoke_detection_status_mobile: >-
+        {{ {
+          'on': '𝗥𝗮𝘂𝗰𝗵 𝗲𝗿𝗸𝗮𝗻𝗻𝘁',
+          'off': '𝗞𝗲𝗶𝗻 𝗥𝗮𝘂𝗰𝗵 𝗲𝗿𝗸𝗮𝗻𝗻𝘁',
+          'unknown': '𝗨𝗻𝗯𝗲𝗸𝗮𝗻𝗻𝘁',
+          'unavailable': '𝗡𝗶𝗰𝗵𝘁 𝘃𝗲𝗿𝗳𝘂̈𝗴𝗯𝗮𝗿'
+        }.get(trigger.event.data.smoke_state | default('unknown'), '𝗨𝗻𝗯𝗲𝗸𝗮𝗻𝗻𝘁') }}
       notification_details_mobile: >-
         {{ {
-          'smoke': '💨 Rauch-Erkennung: <b>Rauch erkannt</b>',
-          'pre_alarm': '⚠️ Sirenenstatus: <b>Voralarm</b>\n\n💨 Rauch-Erkennung: <b>' ~ smoke_detection_status ~ '</b>',
-          'fire': '🔥 Sirenenstatus: <b>Feueralarm</b>\n\n💨 Rauch-Erkennung: <b>' ~ smoke_detection_status ~ '</b>',
-          'burglar': '🚨 Sirenenstatus: <b>Einbruchalarm</b>\n\nℹ️ Quelle: <b>Der Melder selbst meldet den Sirenenstatus „Einbruchalarm“.</b>',
-          'panel': '🚨 Alarmstatus in Home Assistant: <b>Ausgelöst</b>\n\nℹ️ Auslösung: <b>Die Alarmanlage wurde in Home Assistant ausgelöst (Zustand „triggered“). Die Rauchmelder geben daraufhin den Alarmton aus.</b>'
-        }.get(notification_event, '🚨 Alarmstatus: <b>' ~ notification_event ~ '</b>') }}
+          'smoke': '💨 Rauch-Erkennung: 𝗥𝗮𝘂𝗰𝗵 𝗲𝗿𝗸𝗮𝗻𝗻𝘁',
+          'pre_alarm': '⚠️ Sirenenstatus: 𝗩𝗼𝗿𝗮𝗹𝗮𝗿𝗺\n\n💨 Rauch-Erkennung: ' ~ smoke_detection_status_mobile,
+          'fire': '🔥 Sirenenstatus: 𝗙𝗲𝘂𝗲𝗿𝗮𝗹𝗮𝗿𝗺\n\n💨 Rauch-Erkennung: ' ~ smoke_detection_status_mobile,
+          'burglar': '🚨 Sirenenstatus: 𝗘𝗶𝗻𝗯𝗿𝘂𝗰𝗵𝗮𝗹𝗮𝗿𝗺\n\nℹ️ Quelle: 𝗗𝗲𝗿 𝗠𝗲𝗹𝗱𝗲𝗿 𝘀𝗲𝗹𝗯𝘀𝘁 𝗺𝗲𝗹𝗱𝗲𝘁 𝗱𝗲𝗻 𝗦𝗶𝗿𝗲𝗻𝗲𝗻𝘀𝘁𝗮𝘁𝘂𝘀 „𝗘𝗶𝗻𝗯𝗿𝘂𝗰𝗵𝗮𝗹𝗮𝗿𝗺“.',
+          'panel': '🚨 Alarmstatus in Home Assistant: 𝗔𝘂𝘀𝗴𝗲𝗹𝗼̈𝘀𝘁\n\nℹ️ Auslösung: 𝗗𝗶𝗲 𝗔𝗹𝗮𝗿𝗺𝗮𝗻𝗹𝗮𝗴𝗲 𝘄𝘂𝗿𝗱𝗲 𝗶𝗻 𝗛𝗼𝗺𝗲 𝗔𝘀𝘀𝗶𝘀𝘁𝗮𝗻𝘁 𝗮𝘂𝘀𝗴𝗲𝗹𝗼̈𝘀𝘁 (𝗭𝘂𝘀𝘁𝗮𝗻𝗱 „𝘁𝗿𝗶𝗴𝗴𝗲𝗿𝗲𝗱“). 𝗗𝗶𝗲 𝗥𝗮𝘂𝗰𝗵𝗺𝗲𝗹𝗱𝗲𝗿 𝗴𝗲𝗯𝗲𝗻 𝗱𝗮𝗿𝗮𝘂𝗳𝗵𝗶𝗻 𝗱𝗲𝗻 𝗔𝗹𝗮𝗿𝗺𝘁𝗼𝗻 𝗮𝘂𝘀.'
+        }.get(notification_event, '🚨 Alarmstatus: ' ~ notification_event) }}
       notification_source_message: >-
         {{ notification_source_heading ~ ': **' ~ trigger.event.data.source_name ~ '**' }}
+      notification_source_name_mobile: >-
+        {{ trigger.event.data.source_name
+          | replace('Ä', '𝗔̈')
+          | replace('Ö', '𝗢̈')
+          | replace('Ü', '𝗨̈')
+          | replace('ä', '𝗮̈')
+          | replace('ö', '𝗼̈')
+          | replace('ü', '𝘂̈')
+          | replace('A', '𝗔')
+          | replace('B', '𝗕')
+          | replace('C', '𝗖')
+          | replace('D', '𝗗')
+          | replace('E', '𝗘')
+          | replace('F', '𝗙')
+          | replace('G', '𝗚')
+          | replace('H', '𝗛')
+          | replace('I', '𝗜')
+          | replace('J', '𝗝')
+          | replace('K', '𝗞')
+          | replace('L', '𝗟')
+          | replace('M', '𝗠')
+          | replace('N', '𝗡')
+          | replace('O', '𝗢')
+          | replace('P', '𝗣')
+          | replace('Q', '𝗤')
+          | replace('R', '𝗥')
+          | replace('S', '𝗦')
+          | replace('T', '𝗧')
+          | replace('U', '𝗨')
+          | replace('V', '𝗩')
+          | replace('W', '𝗪')
+          | replace('X', '𝗫')
+          | replace('Y', '𝗬')
+          | replace('Z', '𝗭')
+          | replace('a', '𝗮')
+          | replace('b', '𝗯')
+          | replace('c', '𝗰')
+          | replace('d', '𝗱')
+          | replace('e', '𝗲')
+          | replace('f', '𝗳')
+          | replace('g', '𝗴')
+          | replace('h', '𝗵')
+          | replace('i', '𝗶')
+          | replace('j', '𝗷')
+          | replace('k', '𝗸')
+          | replace('l', '𝗹')
+          | replace('m', '𝗺')
+          | replace('n', '𝗻')
+          | replace('o', '𝗼')
+          | replace('p', '𝗽')
+          | replace('q', '𝗾')
+          | replace('r', '𝗿')
+          | replace('s', '𝘀')
+          | replace('t', '𝘁')
+          | replace('u', '𝘂')
+          | replace('v', '𝘃')
+          | replace('w', '𝘄')
+          | replace('x', '𝘅')
+          | replace('y', '𝘆')
+          | replace('z', '𝘇')
+          | replace('0', '𝟬')
+          | replace('1', '𝟭')
+          | replace('2', '𝟮')
+          | replace('3', '𝟯')
+          | replace('4', '𝟰')
+          | replace('5', '𝟱')
+          | replace('6', '𝟲')
+          | replace('7', '𝟳')
+          | replace('8', '𝟴')
+          | replace('9', '𝟵')
+        }}
       notification_source_message_mobile: >-
-        {{ notification_source_heading ~ ': <b>' ~ trigger.event.data.source_name ~ '</b>' }}
+        {{ notification_source_heading ~ ': ' ~ notification_source_name_mobile }}
       selected_notify_entity: !input notify_entity
       selected_notify_action: !input notify_service_action
       selected_notify_service: !input notify_service
