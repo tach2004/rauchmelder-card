@@ -493,6 +493,7 @@ async function testNotificationDashboard(page) {
   const result=await page.evaluate(async()=>{
     const {card,hass}=window.demo.current;
     const watchers=new Set();
+    const requests=[];
     const snapshot={
       revision:'notify-demo',
       status:'active',
@@ -514,6 +515,15 @@ async function testNotificationDashboard(page) {
       receive(structuredClone(snapshot));
       return ()=>watchers.delete(receive);
     }};
+    hass.callWS=async request=>{
+      requests.push(request);
+      if(request.type!=='rauchmelder_backend/notifications/reset'||request.api!==1)
+        throw Error('Unexpected request');
+      const cleared=snapshot.history.length;
+      snapshot.history=[];
+      watchers.forEach(receive=>receive(structuredClone(snapshot)));
+      return {cleared};
+    };
     card.hass=hass;
     await new Promise(resolve=>setTimeout(resolve,0));
     const section=card.shadowRoot.querySelector('.notification-dashboard');
@@ -522,9 +532,23 @@ async function testNotificationDashboard(page) {
     watchers.forEach(receive=>receive(structuredClone(snapshot)));
     const unconfirmed=section?.textContent??'';
     const connected=watchers.size===1;
+    const cancel=window.confirm;
+    let confirmationText='';
+    window.confirm=message=>{confirmationText=message;return false;};
+    section.querySelector('[data-action=reset-notification-history]').click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const canceled=requests.length===0;
+    window.confirm=message=>{confirmationText=message;return true;};
+    section.querySelector('[data-action=reset-notification-history]').click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const afterReset=section?.textContent??'';
+    const resetDisabled=section.querySelector('[data-action=reset-notification-history]')?.disabled;
+    const historyEmpty=snapshot.history.length===0;
+    window.confirm=cancel;
     card.setConfig({...window.demo.current.config,show_notifications:false});
     const hidden=!card.shadowRoot.querySelector('.notification-dashboard');
-    return {active,unconfirmed,connected,hidden,watchers:watchers.size};
+    return {active,unconfirmed,connected,hidden,watchers:watchers.size,canceled,confirmationText,
+      requests,afterReset,resetDisabled,historyEmpty};
   });
   assert.match(result.active,/Betriebsbereit/);
   assert.match(result.active,/1 aktivierte Regel/);
@@ -533,10 +557,15 @@ async function testNotificationDashboard(page) {
   assert.match(result.active,/Notify-Service erfolgreich ausgeführt/);
   assert.match(result.active,/notify.demo_phone/);
   assert.match(result.unconfirmed,/Keine Erfolgsrückmeldung erhalten/);
+  assert.ok(result.canceled,'Notification history reset must be cancellable');
+  assert.match(result.confirmationText,/Benachrichtigungsverlauf in dieser Karte/);
+  assert.match(result.confirmationText,/HA-Mitteilungen.*Handy-Pushs.*Alarmvernetzung/);
+  assert.deepEqual(result.requests,[{type:'rauchmelder_backend/notifications/reset',api:1}]);
+  assert.match(result.afterReset,/1 Verlaufseintrag gelöscht/);
+  assert.ok(result.resetDisabled&&result.historyEmpty);
   assert.ok(result.connected&&result.hidden&&result.watchers===0,
     'Notification dashboard must connect independently and release its subscription when hidden');
 }
-
 async function testSirenQueryAndReset(page) {
   for (const width of [1440,390]) {
     await page.viewport(width,844);

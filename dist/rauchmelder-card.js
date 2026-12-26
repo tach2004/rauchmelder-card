@@ -2110,7 +2110,45 @@ var Rauchmelder;
         }
     }
     Rauchmelder.NotificationsConnection = NotificationsConnection;
+    function requestNotificationReset(hass) {
+        if (!hass.callWS)
+            return Promise.reject(Error('Backend nicht verfügbar'));
+        return hass.callWS({ type: 'rauchmelder_backend/notifications/reset', api: 1 });
+    }
+    Rauchmelder.requestNotificationReset = requestNotificationReset;
+    const notificationDashboardViewStates = new WeakMap();
+    async function resetNotificationHistory(container, viewState) {
+        const hass = viewState.hass;
+        if (!hass?.callWS || viewState.resetting || !viewState.snapshot?.history.length)
+            return;
+        if (!window.confirm('Nur den Benachrichtigungsverlauf in dieser Karte löschen? Benachrichtigungsregeln, HA-Mitteilungen, Handy-Pushs und Alarmvernetzung bleiben unverändert.'))
+            return;
+        viewState.resetting = true;
+        viewState.message = 'Benachrichtigungsverlauf wird zurückgesetzt …';
+        notificationDashboard(container, viewState.state, viewState.snapshot, viewState.hass);
+        try {
+            const report = await requestNotificationReset(hass);
+            viewState.message = report.cleared === 1 ? '1 Verlaufseintrag gelöscht.' :
+                report.cleared === 0 ? 'Der Benachrichtigungsverlauf war bereits leer.' :
+                    report.cleared + ' Verlaufseinträge gelöscht.';
+        }
+        catch {
+            viewState.message = 'Benachrichtigungsverlauf konnte nicht zurückgesetzt werden.';
+        }
+        finally {
+            viewState.resetting = false;
+            notificationDashboard(container, viewState.state, viewState.snapshot, viewState.hass);
+        }
+    }
     function notificationDashboard(container, state, snapshot, hass) {
+        let viewState = notificationDashboardViewStates.get(container);
+        if (!viewState) {
+            viewState = { state, snapshot, hass, resetting: false, message: '' };
+            notificationDashboardViewStates.set(container, viewState);
+        }
+        viewState.state = state;
+        viewState.snapshot = snapshot;
+        viewState.hass = hass;
         const open = container.querySelector('details')?.open ?? true;
         container.replaceChildren(Rauchmelder.el('h2', '', 'HA-Benachrichtigungen'), Rauchmelder.el('p', '', notificationStatusLabels[state] ?? notificationStatusLabels.unavailable));
         if (snapshot) {
@@ -2121,6 +2159,14 @@ var Rauchmelder;
         }
         container.append(Rauchmelder.el('p', 'hint', 'Die Regeln legen fest, welche Melder und Ereignisse Benachrichtigungen auslösen. Für HA-Mitteilungen und Push-Nachrichten genügt eine einzige Automation aus dem mitgelieferten Blueprint. Unterdrückte Rückmeldungen automatisch weitergeleiteter Alarme werden hier im Verlauf angezeigt.'));
         const history = snapshot?.history ?? [];
+        if (snapshot) {
+            const reset = Rauchmelder.button('Benachrichtigungsverlauf zurücksetzen', () => void resetNotificationHistory(container, viewState), 'control');
+            reset.dataset.action = 'reset-notification-history';
+            reset.disabled = !hass?.callWS || viewState.resetting || history.length === 0;
+            container.append(reset);
+        }
+        if (viewState.message)
+            container.append(Rauchmelder.el('p', 'hint', viewState.message));
         if (!history.length) {
             container.append(Rauchmelder.el('p', 'hint', 'Noch keine Benachrichtigungsereignisse.'));
             return;
