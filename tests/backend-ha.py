@@ -890,6 +890,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.report(1, "siren", "self_test")
         self.report(1, "siren", "pre_alarm")
         self.report(1, "siren", "self_test")
+        self.report(1, "smoke", "on")
         self.report(1, "siren", "fire")
         self.report(1, "siren", "clear")
         # A live alarm after a previously restored state is a real transition;
@@ -910,6 +911,12 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next(item["ios_interruption_level"] for item in received if item["event_type"] == "pre_alarm"), "active")
         self.assertEqual(next(item["ios_interruption_level"] for item in received if item["event_type"] == "fire"), "critical")
         self.assertEqual(received[0]["ios_interruption_level"], "inherit")
+        by_event = {item["event_type"]: item for item in received}
+        self.assertEqual(by_event["pre_alarm"]["source_name"], "Demomelder")
+        self.assertEqual(by_event["pre_alarm"]["smoke_state"], "off")
+        self.assertEqual(by_event["fire"]["smoke_state"], "on")
+        self.assertNotIn("smoke_state", by_event["burglar"])
+        self.assertNotIn("smoke_state", by_event["panel"])
 
     async def test_read_only_query_and_manual_alarm_notify_but_forwarded_echo_is_suppressed(self):
         notifications = self.hass.data[DOMAIN + "_notifications"]
@@ -1124,6 +1131,10 @@ class MarketplaceTests(unittest.TestCase):
         blueprint_variables = validated["actions"][0]["variables"].variables
         self.assertEqual(blueprint_variables["selected_notify_service"], "notify.demo_device")
         self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
+        self.assertEqual(blueprint_variables["selected_alarm_title"], "Demo Alarm")
+        for variable in ("notification_event", "event_icon", "notification_source_heading",
+                         "smoke_detection_status", "notification_details", "alarm_message"):
+            self.assertIn(variable, blueprint_variables)
         self.assertIn("interruption-level", actions)
         self.assertIn("event_interruption_level", blueprint_variables)
         self.assertIn("effective_interruption_level", blueprint_variables)

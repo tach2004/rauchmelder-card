@@ -83,7 +83,35 @@ trigger:
 
 action:
   - variables:
-      alarm_title: !input title
+      notification_event: "{{ trigger.event.data.event_type }}"
+      selected_alarm_title: !input title
+      event_icon: >-
+        {{ {
+          'smoke': '💨',
+          'pre_alarm': '⚠️',
+          'fire': '🔥',
+          'burglar': '🚨',
+          'panel': '🛡️'
+        }.get(notification_event, '🚨') }}
+      alarm_title: >-
+        {{ event_icon ~ ' ' ~ selected_alarm_title }}
+      notification_source_heading: >-
+        {{ '🛡️ Auslösende Alarmanlage' if notification_event == 'panel' else '📍 Auslösender Melder' }}
+      smoke_detection_status: >-
+        {{ {
+          'on': 'Rauch erkannt',
+          'off': 'Kein Rauch erkannt',
+          'unknown': 'Unbekannt',
+          'unavailable': 'Nicht verfügbar'
+        }.get(trigger.event.data.smoke_state | default('unknown'), 'Unbekannt') }}
+      notification_details: >-
+        {{ {
+          'smoke': '💨 Rauch-Erkennung: Rauch erkannt',
+          'pre_alarm': '⚠️ Sirenenstatus: Voralarm\n\n💨 Rauch-Erkennung: ' ~ smoke_detection_status,
+          'fire': '🔥 Sirenenstatus: Feueralarm\n\n💨 Rauch-Erkennung: ' ~ smoke_detection_status,
+          'burglar': '🚨 Sirenenstatus: Einbruchalarm',
+          'panel': '🚨 Alarmstatus: Alarm ausgelöst'
+        }.get(notification_event, '🚨 Alarmstatus: ' ~ notification_event) }}
       selected_notify_entity: !input notify_entity
       selected_notify_action: !input notify_service_action
       selected_notify_service: !input notify_service
@@ -92,14 +120,7 @@ action:
       effective_interruption_level: >-
         {{ selected_interruption_level if event_interruption_level == 'inherit' else event_interruption_level }}
       alarm_message: >-
-        {{ trigger.event.data.source_name }} meldet
-        {{ {
-          'smoke': 'Rauch erkannt',
-          'pre_alarm': 'Voralarm',
-          'fire': 'Feueralarm',
-          'burglar': 'Einbruchalarm',
-          'panel': 'Alarmanlage ausgelöst'
-        }.get(trigger.event.data.event_type, trigger.event.data.event_type) }}.
+        {{ notification_source_heading ~ ': ' ~ trigger.event.data.source_name ~ '\n\n' ~ notification_details }}
   - service: persistent_notification.create
     data:
       title: "{{ alarm_title }}"
