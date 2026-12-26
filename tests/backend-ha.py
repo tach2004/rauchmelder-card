@@ -988,7 +988,9 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
 
         restored = notifications.snapshot()
         self.assertEqual(restored["status"], "active")
-        self.assertEqual(restored["config"], legacy_config)
+        expected_config = deepcopy(legacy_config)
+        expected_config["rules"][0]["ios_interruption_level"] = "inherit"
+        self.assertEqual(restored["config"], expected_config)
 
         received = []
         self.hass.bus.async_listen("rauchmelder_backend_notification",
@@ -1001,7 +1003,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         # A normal save migrates the legacy shape to the current envelope.
         await notifications.save(legacy_config, notifications.revision)
         migrated = await notifications.store.async_load()
-        self.assertEqual(migrated["config"], legacy_config)
+        self.assertEqual(migrated["config"], expected_config)
         self.assertIsInstance(migrated["history"], list)
         self.assertEqual(migrated["history"][0]["event_id"], received[0]["event_id"])
 
@@ -1123,8 +1125,8 @@ class MarketplaceTests(unittest.TestCase):
         self.assertEqual(blueprint_variables["selected_notify_service"], "notify.demo_device")
         self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
         self.assertIn("interruption-level", actions)
-        self.assertIn("event_interruption_level", actions)
-        self.assertIn("effective_interruption_level", actions)
+        self.assertIn("event_interruption_level", blueprint_variables)
+        self.assertIn("effective_interruption_level", blueprint_variables)
         self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
         self.assertIn("rauchmelder_backend_notification_result", actions)
         self.assertEqual(blueprint_variables["selected_notify_action"], [])
