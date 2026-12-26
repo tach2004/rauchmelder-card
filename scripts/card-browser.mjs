@@ -515,6 +515,10 @@ async function testNotificationDashboard(page) {
       receive(structuredClone(snapshot));
       return ()=>watchers.delete(receive);
     }};
+    card.hass=hass;
+    await new Promise(resolve=>setTimeout(resolve,0));
+    // The card's startup entity-registry lookup also uses callWS. Install the
+    // reset-only mock after startup so the assertion counts only reset calls.
     hass.callWS=async request=>{
       requests.push(request);
       if(request.type!=='rauchmelder_backend/notifications/reset'||request.api!==1)
@@ -524,8 +528,6 @@ async function testNotificationDashboard(page) {
       watchers.forEach(receive=>receive(structuredClone(snapshot)));
       return {cleared};
     };
-    card.hass=hass;
-    await new Promise(resolve=>setTimeout(resolve,0));
     const section=card.shadowRoot.querySelector('.notification-dashboard');
     const active=section?.textContent??'';
     snapshot.history[0].status='unconfirmed';
@@ -557,7 +559,7 @@ async function testNotificationDashboard(page) {
   assert.match(result.active,/Notify-Service erfolgreich ausgeführt/);
   assert.match(result.active,/notify.demo_phone/);
   assert.match(result.unconfirmed,/Keine Erfolgsrückmeldung erhalten/);
-  assert.ok(result.canceled,'Notification history reset must be cancellable');
+  assert.ok(result.canceled,'Notification history reset must be cancellable: '+JSON.stringify({canceled:result.canceled,requests:result.requests,confirmationText:result.confirmationText}));
   assert.match(result.confirmationText,/Benachrichtigungsverlauf in dieser Karte/);
   assert.match(result.confirmationText,/HA-Mitteilungen.*Handy-Pushs.*Alarmvernetzung/);
   assert.deepEqual(result.requests,[{type:'rauchmelder_backend/notifications/reset',api:1}]);

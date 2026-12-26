@@ -110,7 +110,7 @@ action:
           'pre_alarm': '⚠️ Sirenenstatus: **Voralarm**\n\n💨 Rauch-Erkennung: **' ~ smoke_detection_status ~ '**',
           'fire': '🔥 Sirenenstatus: **Feueralarm**\n\n💨 Rauch-Erkennung: **' ~ smoke_detection_status ~ '**',
           'burglar': '🚨 Sirenenstatus: **Einbruchalarm**\n\nℹ️ Quelle: **Der Melder selbst meldet den Sirenenstatus „Einbruchalarm“.**',
-          'panel': '🚨 Alarmstatus in Home Assistant: **Ausgelöst**\n\nℹ️ Auslösung: **Das Alarm-Control-Panel in Home Assistant hat den Zustand „triggered“ gemeldet.**'
+          'panel': '🚨 Alarmstatus in Home Assistant: **Ausgelöst**\n\nℹ️ Auslösung: **Die Alarmanlage wurde in Home Assistant ausgelöst (Zustand „triggered“). Die Rauchmelder geben daraufhin den Alarmton aus.**'
         }.get(notification_event, '🚨 Alarmstatus: **' ~ notification_event ~ '**') }}
       notification_details_mobile: >-
         {{ {
@@ -118,7 +118,7 @@ action:
           'pre_alarm': '⚠️ Sirenenstatus: <b>Voralarm</b>\n\n💨 Rauch-Erkennung: <b>' ~ smoke_detection_status ~ '</b>',
           'fire': '🔥 Sirenenstatus: <b>Feueralarm</b>\n\n💨 Rauch-Erkennung: <b>' ~ smoke_detection_status ~ '</b>',
           'burglar': '🚨 Sirenenstatus: <b>Einbruchalarm</b>\n\nℹ️ Quelle: <b>Der Melder selbst meldet den Sirenenstatus „Einbruchalarm“.</b>',
-          'panel': '🚨 Alarmstatus in Home Assistant: <b>Ausgelöst</b>\n\nℹ️ Auslösung: <b>Das Alarm-Control-Panel in Home Assistant hat den Zustand „triggered“ gemeldet.</b>'
+          'panel': '🚨 Alarmstatus in Home Assistant: <b>Ausgelöst</b>\n\nℹ️ Auslösung: <b>Die Alarmanlage wurde in Home Assistant ausgelöst (Zustand „triggered“). Die Rauchmelder geben daraufhin den Alarmton aus.</b>'
         }.get(notification_event, '🚨 Alarmstatus: <b>' ~ notification_event ~ '</b>') }}
       notification_source_message: >-
         {{ notification_source_heading ~ ': **' ~ trigger.event.data.source_name ~ '**' }}

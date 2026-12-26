@@ -1152,6 +1152,12 @@ class MarketplaceTests(unittest.TestCase):
         from homeassistant.util.yaml import load_yaml_dict
 
         path = Path(__file__).resolve().parents[1] / "blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml"
+        blueprint_source = path.read_text()
+        self.assertIn("Die Alarmanlage wurde in Home Assistant ausgelöst", blueprint_source)
+        self.assertIn("Die Rauchmelder geben daraufhin den Alarmton aus.", blueprint_source)
+        self.assertIn("**Rauch erkannt**", blueprint_source)
+        self.assertIn("<b>Rauch erkannt</b>", blueprint_source)
+        self.assertIn("**Einbruchalarm**", blueprint_source)
         blueprint = Blueprint(load_yaml_dict(path), expected_domain="automation",
                               schema=AUTOMATION_BLUEPRINT_SCHEMA)
         config = {
@@ -1176,7 +1182,9 @@ class MarketplaceTests(unittest.TestCase):
         self.assertEqual(blueprint_variables["selected_interruption_level"], "time-sensitive")
         self.assertEqual(blueprint_variables["selected_alarm_title"], "Demo Alarm")
         for variable in ("notification_event", "event_icon", "notification_source_heading",
-                         "smoke_detection_status", "notification_details", "alarm_message"):
+                         "smoke_detection_status", "notification_details", "notification_details_mobile",
+                         "notification_source_message", "notification_source_message_mobile",
+                         "alarm_message", "alarm_message_mobile"):
             self.assertIn(variable, blueprint_variables)
         self.assertIn("interruption-level", actions)
         self.assertIn("event_interruption_level", blueprint_variables)
