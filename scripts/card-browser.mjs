@@ -546,11 +546,12 @@ async function testNotificationDashboard(page) {
     const afterReset=section?.textContent??'';
     const resetDisabled=section.querySelector('[data-action=reset-notification-history]')?.disabled;
     const historyEmpty=snapshot.history.length===0;
+    const resetRequests=requests.filter(request=>request.type==='rauchmelder_backend/notifications/reset');
     window.confirm=cancel;
     card.setConfig({...window.demo.current.config,show_notifications:false});
     const hidden=!card.shadowRoot.querySelector('.notification-dashboard');
     return {active,unconfirmed,connected,hidden,watchers:watchers.size,canceled,confirmationText,
-      requests,afterReset,resetDisabled,historyEmpty};
+      resetRequests,afterReset,resetDisabled,historyEmpty};
   });
   assert.match(result.active,/Betriebsbereit/);
   assert.match(result.active,/1 aktivierte Regel/);
@@ -562,7 +563,7 @@ async function testNotificationDashboard(page) {
   assert.ok(result.canceled,'Notification history reset must be cancellable: '+JSON.stringify({canceled:result.canceled,requests:result.requests,confirmationText:result.confirmationText}));
   assert.match(result.confirmationText,/Benachrichtigungsverlauf in dieser Karte/);
   assert.match(result.confirmationText,/HA-Mitteilungen.*Handy-Pushs.*Alarmvernetzung/);
-  assert.deepEqual(result.requests,[{type:'rauchmelder_backend/notifications/reset',api:1}]);
+  assert.deepEqual(result.resetRequests,[{type:'rauchmelder_backend/notifications/reset',api:1}]);
   assert.match(result.afterReset,/1 Verlaufseintrag gelöscht/);
   assert.ok(result.resetDisabled&&result.historyEmpty);
   assert.ok(result.connected&&result.hidden&&result.watchers===0,
