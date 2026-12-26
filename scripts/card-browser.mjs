@@ -465,7 +465,7 @@ async function testRelayUi(page) {
   });
   assert.ok(result.disabledByDefault&&result.noWriteBeforeSave&&result.linked&&result.stale&&result.isolated&&result.hidden);
   assert.match(result.confirm,/Quelle meldet bereits Alarm/);
-  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.5 · Backend 0\.1\.0/);
+  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.6 · Backend 0\.1\.0/);
   assert.match(result.report,/Teilweise fehlgeschlagen/);
 
   await mount(page,1);

@@ -1344,7 +1344,7 @@ var Rauchmelder;
 "use strict";
 var Rauchmelder;
 (function (Rauchmelder) {
-    Rauchmelder.relayVersion = '0.1.5';
+    Rauchmelder.relayVersion = '0.1.6';
     const protocol = 1;
     const endpoint = 'rauchmelder_backend/';
     Rauchmelder.relayKinds = {
@@ -1909,7 +1909,7 @@ var Rauchmelder;
             checkbox.checked = draft.enabled;
             checkbox.addEventListener('change', () => { draft.enabled = checkbox.checked; });
             master.append(checkbox, document.createTextNode('HA-Benachrichtigungen installationsweit aktivieren'));
-            this.view.append(master, Rauchmelder.el('p', 'hint', 'Unabhängig von der automatischen Alarmvernetzung. Änderungen an Weiterleitungsregeln beeinflussen diese Einstellungen nicht.'));
+            this.view.append(master, Rauchmelder.el('p', 'hint', 'Unabhängig von der automatischen Alarmvernetzung. Änderungen an Weiterleitungsregeln beeinflussen diese Einstellungen nicht.'), Rauchmelder.el('p', 'hint', 'Eine einzige Automation aus dem Benachrichtigungs-Blueprint genügt. Sie verarbeitet alle aktivierten Benachrichtigungsregeln. Die iOS-Unterbrechungsstufe wird je Regel festgelegt; „Blueprint-Einstellung übernehmen“ verwendet die Vorgabe aus der Automation.'));
             for (const rule of draft.rules) {
                 const row = Rauchmelder.el('fieldset', 'section-body');
                 row.append(Rauchmelder.el('legend', '', 'Benachrichtigungsregel'));
@@ -1958,6 +1958,21 @@ var Rauchmelder;
                 const sourceLabel = Rauchmelder.el('label', 'field');
                 sourceLabel.append(document.createTextNode('Quellmelder / Alarmanlage'), source);
                 row.append(sourceLabel);
+                const interruption = Rauchmelder.el('select');
+                const levels = [
+                    ['inherit', 'Blueprint-Einstellung übernehmen'], ['standard', 'Standard'], ['passive', 'Passiv'],
+                    ['active', 'Aktiv'], ['time-sensitive', 'Zeitkritisch'], ['critical', 'Kritisch']
+                ];
+                for (const [id, label] of levels) {
+                    const option = Rauchmelder.el('option', '', label);
+                    option.value = id;
+                    interruption.append(option);
+                }
+                interruption.value = rule.ios_interruption_level ?? 'inherit';
+                interruption.addEventListener('change', () => { rule.ios_interruption_level = interruption.value; });
+                const interruptionLabel = Rauchmelder.el('label', 'field');
+                interruptionLabel.append(document.createTextNode('iOS-Unterbrechungsstufe'), interruption);
+                row.append(interruptionLabel);
                 const enabled = Rauchmelder.el('label', 'check'), active = Rauchmelder.el('input');
                 active.type = 'checkbox';
                 active.checked = rule.enabled;
@@ -1974,7 +1989,7 @@ var Rauchmelder;
                 const panel = config.alarm_panel;
                 if (!first && !panel)
                     return;
-                draft.rules.push({ id: crypto.randomUUID(), event: first ? 'smoke' : 'panel', source: first || panel, enabled: false });
+                draft.rules.push({ id: crypto.randomUUID(), event: first ? 'smoke' : 'panel', source: first || panel, enabled: false, ios_interruption_level: 'inherit' });
                 this.render();
             }), save, Rauchmelder.button('Konfiguration neu laden', () => this.reload()));
             if (this.saving)
@@ -2005,7 +2020,15 @@ var Rauchmelder;
     const notificationResultLabels = {
         pending: 'Notify-Aufruf ausstehend',
         sent: 'Notify-Service erfolgreich ausgeführt',
-        unconfirmed: 'Keine Erfolgsrückmeldung erhalten'
+        unconfirmed: 'Keine Erfolgsrückmeldung erhalten',
+        suppressed: 'Benachrichtigung unterdrückt'
+    };
+    const notificationSuppressionMessages = {
+        automatic: 'Rückmeldung eines automatisch weitergeleiteten Alarms – Echo-Schutz verhindert eine doppelte Benachrichtigung.',
+        failed: 'Ein vorheriger Sirenenbefehl konnte nicht sicher bestätigt werden – die Meldung wird vorsorglich unterdrückt.',
+        legacy: 'Ein älterer Sirenenbefehl ist noch nicht eindeutig abgeschlossen – die Meldung wird vorsorglich unterdrückt.',
+        reset: 'Ein zurückgesetzter Sirenenbefehl ist noch nicht eindeutig abgeschlossen – die Meldung wird vorsorglich unterdrückt.',
+        stopping: 'Ein Sirenen-Stopp ist noch nicht eindeutig abgeschlossen – die Meldung wird vorsorglich unterdrückt.'
     };
     class NotificationsConnection {
         changed;
@@ -2096,6 +2119,7 @@ var Rauchmelder;
             const ruleLabel = count === 1 ? '1 aktivierte Regel' : count + ' aktivierte Regeln';
             container.append(Rauchmelder.el('small', '', ruleLabel + ' · ' + (enabled ? 'installationsweit aktiviert' : 'installationsweit deaktiviert')));
         }
+        container.append(Rauchmelder.el('p', 'hint', 'Die Regeln legen fest, welche Melder und Ereignisse Benachrichtigungen auslösen. Für HA-Mitteilungen und Push-Nachrichten genügt eine einzige Automation aus dem mitgelieferten Blueprint. Unterdrückte Rückmeldungen automatisch weitergeleiteter Alarme werden hier im Verlauf angezeigt.'));
         const history = snapshot?.history ?? [];
         if (!history.length) {
             container.append(Rauchmelder.el('p', 'hint', 'Noch keine Benachrichtigungsereignisse.'));
@@ -2117,8 +2141,12 @@ var Rauchmelder;
             item.append(heading, Rauchmelder.el('p', '', (entry.source_name || label(entry.source_entity)) + ' · ' + when));
             if (entry.target)
                 item.append(Rauchmelder.el('p', '', 'Ziel: ' + label(entry.target)));
+            if (entry.status === 'suppressed')
+                item.append(Rauchmelder.el('p', 'hint', notificationSuppressionMessages[entry.suppression_reason ?? ''] ?? 'Die Benachrichtigung wurde zur Vermeidung einer doppelten Meldung unterdrückt.'));
             else if (entry.status === 'pending')
                 item.append(Rauchmelder.el('p', 'hint', 'Warte auf Rückmeldung der Blueprint-Automation.'));
+            if (entry.manual)
+                item.append(Rauchmelder.el('p', 'hint', 'Manuell ausgelöster Alarmzustand – die Benachrichtigung wird trotzdem versendet.'));
             if (entry.reported_at) {
                 const reported = Number.isNaN(Date.parse(entry.reported_at)) ? entry.reported_at : new Date(entry.reported_at).toLocaleString('de-DE');
                 item.append(Rauchmelder.el('small', '', 'Notify-Rückmeldung: ' + reported));
