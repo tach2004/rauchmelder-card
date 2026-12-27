@@ -93,6 +93,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.calls = []
         self.failure = None
         self.echo = False
+        self.echo_automatic = False
         self.slow = None
         self.blocked = asyncio.Event()
         self.continue_slow = asyncio.Event()
@@ -105,7 +106,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
                 await self.continue_slow.wait()
             if target == self.failure:
                 raise RuntimeError("synthetic delivery error")
-            if self.echo and call.context.user_id and call.data["option"] != "stop":
+            if (self.echo_automatic or self.echo and call.context.user_id) and call.data["option"] != "stop":
                 number = next(i for i, device in enumerate(self.devices) if device["alarm"] == target)
                 self.report(number, "siren", call.data["option"])
 
@@ -795,6 +796,39 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["source_entity"] for item in received],
                          [self.devices[0]["smoke"], self.devices[0]["siren"], self.devices[0]["siren"]])
         self.assertEqual(self.calls, [])
+
+    async def test_forwarded_fire_notifies_only_origin_and_never_rebroadcasts_targets(self):
+        notifications = self.hass.data[DOMAIN + "_notifications"]
+        received = []
+        self.hass.bus.async_listen("rauchmelder_backend_notification", lambda event: received.append(event.data))
+
+        # A is the original source. B and C receive automatic fire commands;
+        # B is also configured as a possible source so a missing echo guard
+        # would create a feedback command back to A.
+        await self.save(self.rule("fire", 0, 1, 2), self.rule("fire", 1, 0))
+        await notifications.save({"enabled": True, "rules": [
+            {"id": "notify_fire_a", "event": "fire", "source": self.devices[0], "enabled": True},
+            {"id": "notify_fire_b", "event": "fire", "source": self.devices[1], "enabled": True},
+            {"id": "notify_fire_c", "event": "fire", "source": self.devices[2], "enabled": True},
+        ]}, notifications.revision)
+
+        self.echo_automatic = True
+        self.report(0, "siren", "fire")
+        await self.settle()
+
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0]["event_type"], "fire")
+        self.assertEqual(received[0]["source_entity"], self.devices[0]["siren"])
+        self.assertCountEqual(self.calls, [
+            (self.devices[1]["alarm"], "fire"),
+            (self.devices[2]["alarm"], "fire"),
+        ])
+        history = notifications.snapshot()["history"]
+        suppressed = {
+            item["source_entity"] for item in history
+            if item["status"] == "suppressed" and item["suppression_reason"] == "automatic"
+        }
+        self.assertSetEqual(suppressed, {self.devices[1]["siren"], self.devices[2]["siren"]})
 
     async def test_notifications_suppress_forwarded_echo_and_have_independent_master_switch(self):
         notifications = self.hass.data[DOMAIN + "_notifications"]

@@ -315,7 +315,7 @@ export async function testEditor(page) {
       hass.devices[device]={id:device,name,name_by_user:name};
       const entities={};
       for(const [field,domain] of [['smoke','binary_sensor'],['siren_state','sensor'],['alarm','select']]) {
-        const id=domain+'.'+device+'_'+field;
+        const id=domain+'.'+device.replaceAll('-','_')+'_'+field;
         hass.entities[id]={device_id:device,entity_id:id,platform:'mqtt',unique_id:device+'_'+field,
           translation_key:field,original_name:field};
         hass.states[id]={entity_id:id,state:field==='alarm'?'unknown':'off',attributes:{friendly_name:name}};
@@ -354,17 +354,38 @@ export async function testEditor(page) {
     await new Promise(resolve=>setTimeout(resolve,0));
     const section=t.root.querySelector('[data-section=notifications]');
     section.querySelector('summary').click();
-    let selects=section.querySelectorAll('fieldset select');
-    selects[0].value='fire';
-    selects[0].dispatchEvent(new Event('change',{bubbles:true}));
-    selects=section.querySelectorAll('fieldset select');
-    const retainedSource=selects[1].value;
+    const groupForEvent=event=>[...section.querySelectorAll('fieldset')]
+      .find(fieldset=>fieldset.querySelector('select')?.value===event);
+    const sourceCheckbox=(fieldset,name)=>[...fieldset.querySelectorAll('label.check')]
+      .find(label=>label.textContent.trim()===name)?.querySelector('input[type=checkbox]');
+    const preAlarmGroup=groupForEvent('pre_alarm');
+    const preAlarmBefore=sourceCheckbox(preAlarmGroup,'Demo Melder B').checked;
+    const addRule=[...section.querySelectorAll('button')]
+      .find(button=>button.textContent==='Neue Benachrichtigungsregel');
+    addRule.click();
+    let smokeGroup=groupForEvent('smoke');
+    const smokeASelected=sourceCheckbox(smokeGroup,'Demo Melder A').checked;
+    const smokeBCheckbox=sourceCheckbox(smokeGroup,'Demo Melder B');
+    const smokeBInitiallySelected=smokeBCheckbox.checked;
+    smokeBCheckbox.click();
+    smokeGroup=groupForEvent('smoke');
+    const enableRule=[...smokeGroup.querySelectorAll('label.check')]
+      .find(label=>label.textContent.trim()==='Regel aktivieren')?.querySelector('input');
+    enableRule.click();
+    const selectedSmokeSources=[...groupForEvent('smoke').querySelectorAll('label.check')]
+      .filter(label=>label.textContent.trim()!=='Regel aktivieren'&&label.querySelector('input[type=checkbox]')?.checked)
+      .map(label=>label.textContent.trim()).sort();
     const save=[...section.querySelectorAll('button')].find(button=>button.textContent==='Benachrichtigungen speichern');
     save.click();
     await new Promise(resolve=>setTimeout(resolve,0));
     const request=requests.find(item=>item.type==='rauchmelder_backend/notifications/save');
-    const submitted={revision:request?.revision,event:request?.config?.rules?.[0]?.event,
-      source:request?.config?.rules?.[0]?.source?.device};
+    const activeSourceRules=(request?.config?.rules||[]).filter(rule=>
+      rule.source?.device==='demo-notify-b'&&rule.enabled);
+    const activeSmokeSources=(request?.config?.rules||[]).filter(rule=>
+      rule.event==='smoke'&&rule.enabled).map(rule=>rule.source?.device).sort();
+    const submitted={revision:request?.revision,events:activeSourceRules.map(rule=>rule.event).sort(),
+      sources:[...new Set(activeSourceRules.map(rule=>rule.source?.device))].sort(),
+      preAlarmBefore,smokeASelected,smokeBInitiallySelected,selectedSmokeSources,activeSmokeSources}; 
     const notificationSaveCount=requests.filter(item=>item.type==='rauchmelder_backend/notifications/save').length;
     snapshot={revision:'notify-r3',status:'active',config:{enabled:true,rules:[
       {id:'notify-rule-b',event:'pre_alarm',source:{device:'demo-notify-b',...source},enabled:true}
@@ -379,12 +400,23 @@ export async function testEditor(page) {
     hass.connection.connected=true;
     t.editor.hass=hass;
     await new Promise(resolve=>setTimeout(resolve,0));
-    return {retainedSource,submitted,staleDisabled,subscriptions,notificationSaveCount};
+    return {submitted,staleDisabled,subscriptions,notificationSaveCount};
   });
-  assert.equal(notifications.retainedSource,'demo-notify-b',
-    'Changing smoke/pre-alarm/fire/burglar must preserve the selected physical source');
-  assert.deepEqual(notifications.submitted,{revision:'notify-r1',event:'fire',source:'demo-notify-b'},
-    'Save must use the revision belonging to the edited draft and retain the correct source');
+  assert.equal(notifications.submitted.preAlarmBefore,true,
+    'The existing pre-alarm source must remain selected');
+  assert.equal(notifications.submitted.smokeASelected,true,
+    'A newly created smoke rule must retain its initially selected source');
+  assert.equal(notifications.submitted.smokeBInitiallySelected,false,
+    'An additional source must start unchecked');
+  assert.deepEqual(notifications.submitted.selectedSmokeSources,['Demo Melder A','Demo Melder B'],
+    'Multiple source detectors must be selectable with checkboxes inside one event rule');
+  assert.deepEqual(notifications.submitted.activeSmokeSources,['demo-notify-a','demo-notify-b'],
+    'Enabling one event rule must enable all selected sources for that event');
+  assert.deepEqual(notifications.submitted,{revision:'notify-r1',
+    events:['pre_alarm','smoke'],sources:['demo-notify-b'],
+    preAlarmBefore:true,smokeASelected:true,smokeBInitiallySelected:false,
+    selectedSmokeSources:['Demo Melder A','Demo Melder B'],activeSmokeSources:['demo-notify-a','demo-notify-b']},
+    'Creating a smoke rule with two source checkboxes must leave the pre-alarm rule independent');
   assert.equal(notifications.staleDisabled,true,
     'A newer server revision must disable saving an older notification draft');
   assert.equal(notifications.notificationSaveCount,1,'Exactly one notification save request must be sent');

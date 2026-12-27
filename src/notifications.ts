@@ -157,64 +157,147 @@ namespace Rauchmelder {
       this.view.append(
         master,
         el('p','hint','Unabhängig von der automatischen Alarmvernetzung. Änderungen an Weiterleitungsregeln beeinflussen diese Einstellungen nicht.'),
-        el('p','hint','Eine einzige Automation aus dem Benachrichtigungs-Blueprint genügt. Sie verarbeitet alle aktivierten Benachrichtigungsregeln. Die iOS-Unterbrechungsstufe wird je Regel festgelegt; „Blueprint-Einstellung übernehmen“ verwendet die Vorgabe aus der Automation.')
+        el('p','hint','Eine einzige Automation aus dem Benachrichtigungs-Blueprint genügt. Lege für jedes gewünschte Ereignis eine eigene Regel an und wähle darin die Quellmelder per Checkbox aus. Rauch, Feueralarmsirene, Voralarm, Einbruchalarm und Alarmanlage bleiben getrennte Ereignisse. Die iOS-Unterbrechungsstufe gilt für alle Quellmelder derselben Regel.')
       );
-      for(const rule of draft.rules) {
+      const events:[NotificationKind,string][]=[
+        ['smoke','Rauch'],['fire','Feueralarmsirene'],['pre_alarm','Voralarm'],
+        ['burglar','Einbruchalarm'],['panel','Alarmanlage']
+      ];
+      const ruleSourceId=(rule:NotificationRule)=>typeof rule.source==='string'?rule.source:rule.source.device;
+      const interruptionLevels:[NotificationInterruptionLevel,string][]=[
+        ['inherit','Blueprint-Einstellung übernehmen'],['standard','Standard'],['passive','Passiv'],
+        ['active','Aktiv'],['time-sensitive','Zeitkritisch'],['critical','Kritisch']
+      ];
+      const configuredEvents=[...new Set(draft.rules.map(rule=>rule.event))];
+      for(const ruleEvent of configuredEvents) {
+        const eventRules=draft.rules.filter(rule=>rule.event===ruleEvent);
         const row=el('fieldset','section-body');
-        row.append(el('legend','', 'Benachrichtigungsregel'));
+        row.append(el('legend','','Benachrichtigungsregel'));
+
         const event=el('select');
-        const events:[NotificationKind,string][]=[
-          ['smoke','Rauch erkannt'],['pre_alarm','Voralarm'],['fire','Feueralarm'],
-          ['burglar','Einbruchalarm'],['panel','Alarmanlage ausgelöst']];
-        for(const [id,label] of events){const option=el('option','',label);option.value=id;event.append(option);}
-        event.value=rule.event;event.addEventListener('change',()=>{
-          const wasPanel=rule.event==='panel';
-          const becomesPanel=event.value==='panel';
-          rule.event=event.value as NotificationKind;
-          if(becomesPanel && !wasPanel) rule.source=config.alarm_panel||'';
-          else if(!becomesPanel && wasPanel) rule.source=devices.values().next().value||'';
+        for(const [id,label] of events) {
+          const option=el('option','',label);
+          option.value=id;
+          option.disabled=(id!==ruleEvent&&configuredEvents.includes(id))||
+            (id==='panel'&&(!config.alarm_panel||eventRules.length>1))||
+            (id!=='panel'&&devices.size===0);
+          event.append(option);
+        }
+        event.value=ruleEvent;
+        event.addEventListener('change',()=>{
+          if(!eventRules.length)return;
+          const nextEvent=event.value as NotificationKind;
+          if(nextEvent==='panel') {
+            const keep=eventRules[0];
+            draft.rules=draft.rules.filter(item=>item.event!==ruleEvent||item===keep);
+            keep.event=nextEvent;
+            keep.source=config.alarm_panel||'';
+          } else if(ruleEvent==='panel') {
+            const keep=eventRules[0];
+            keep.event=nextEvent;
+            keep.source=devices.values().next().value||'';
+          } else {
+            for(const rule of eventRules) rule.event=nextEvent;
+          }
           this.render();
         });
-        const eventLabel=el('label','field');eventLabel.append(document.createTextNode('Ereignis'),event);
+        const eventLabel=el('label','field');
+        eventLabel.append(document.createTextNode('Ereignis'),event);
         row.append(eventLabel);
-        const source=el('select');
-        const panel=rule.event==='panel';
-        const options:[string,string][] = panel
-          ? (config.alarm_panel?[[config.alarm_panel,'Konfigurierte Alarmanlage']]:[])
-          : [...devices].map(([id,ref])=>[id,hass?.devices?.[id]?.name_by_user||hass?.devices?.[id]?.name||ref.smoke]);
-        for(const [id,label] of options){const option=el('option','',label);option.value=id;source.append(option);}
-        const current=typeof rule.source==='string'?rule.source:rule.source.device;
-        if(current&&!options.some(([id])=>id===current)){const option=el('option','',current+' (nicht verfügbar)');option.value=current;source.append(option);}
-        source.value=current;
-        source.addEventListener('change',()=>{rule.source=panel?source.value:devices.get(source.value)||'';});
-        const sourceLabel=el('label','field');sourceLabel.append(document.createTextNode('Quellmelder / Alarmanlage'),source);
-        row.append(sourceLabel);
+
+        const options:Array<{id:string;label:string;source:string|NotificationDevice}>=ruleEvent==='panel'
+          ? (config.alarm_panel?[{id:config.alarm_panel,label:'Konfigurierte Alarmanlage',source:config.alarm_panel}]:[])
+          : [...devices].map(([id,ref])=>({
+              id,
+              label:hass?.devices?.[id]?.name_by_user||hass?.devices?.[id]?.name||ref.smoke,
+              source:ref
+            }));
+        for(const rule of eventRules) {
+          const id=ruleSourceId(rule);
+          if(!options.some(option=>option.id===id))
+            options.push({id,label:id+' (nicht verfügbar)',source:rule.source});
+        }
+        for(const option of options) {
+          const sourceRule=eventRules.find(rule=>ruleSourceId(rule)===option.id);
+          const sourceLabel=el('label','check'), sourceCheckbox=el('input');
+          sourceCheckbox.type='checkbox';
+          sourceCheckbox.checked=Boolean(sourceRule);
+          sourceCheckbox.addEventListener('change',()=>{
+            const current=draft.rules.find(rule=>rule.event===ruleEvent&&ruleSourceId(rule)===option.id);
+            if(sourceCheckbox.checked) {
+              if(!current) {
+                const levels=new Set(eventRules.map(rule=>rule.ios_interruption_level??'inherit'));
+                const allEnabled=eventRules.length>0&&eventRules.every(rule=>rule.enabled);
+                draft.rules.push({
+                  id:crypto.randomUUID(),event:ruleEvent,source:option.source,enabled:allEnabled,
+                  ios_interruption_level:levels.size===1?[...levels][0]:'inherit'
+                });
+              }
+            } else if(current) {
+              draft.rules=draft.rules.filter(rule=>rule!==current);
+            }
+            this.render();
+          });
+          sourceLabel.append(sourceCheckbox,document.createTextNode(option.label));
+          row.append(sourceLabel);
+        }
+
+        const allEnabled=eventRules.length>0&&eventRules.every(rule=>rule.enabled);
+        const someEnabled=eventRules.some(rule=>rule.enabled);
+        const enabled=el('label','check'), active=el('input');
+        active.type='checkbox';
+        active.checked=allEnabled;
+        active.indeterminate=someEnabled&&!allEnabled;
+        active.addEventListener('change',()=>{
+          for(const rule of eventRules) rule.enabled=active.checked;
+          this.render();
+        });
+        enabled.append(active,document.createTextNode('Regel aktivieren'));
+        row.append(enabled);
+
+        const activeLevels=new Set(eventRules.map(rule=>rule.ios_interruption_level??'inherit'));
         const interruption=el('select');
-        const levels:[NotificationInterruptionLevel,string][]=[
-          ['inherit','Blueprint-Einstellung übernehmen'],['standard','Standard'],['passive','Passiv'],
-          ['active','Aktiv'],['time-sensitive','Zeitkritisch'],['critical','Kritisch']
-        ];
-        for(const [id,label] of levels){const option=el('option','',label);option.value=id;interruption.append(option);}
-        interruption.value=rule.ios_interruption_level??'inherit';
-        interruption.addEventListener('change',()=>{rule.ios_interruption_level=interruption.value as NotificationInterruptionLevel;});
+        if(activeLevels.size>1) {
+          const mixed=el('option','','Unterschiedliche Einstellungen beibehalten');
+          mixed.value='__mixed__';
+          interruption.append(mixed);
+        }
+        for(const [id,label] of interruptionLevels) {
+          const option=el('option','',label);
+          option.value=id;
+          interruption.append(option);
+        }
+        interruption.value=activeLevels.size===1?[...activeLevels][0]:'__mixed__';
+        interruption.addEventListener('change',()=>{
+          if(interruption.value==='__mixed__') return;
+          for(const rule of eventRules)
+            rule.ios_interruption_level=interruption.value as NotificationInterruptionLevel;
+          this.render();
+        });
         const interruptionLabel=el('label','field');
         interruptionLabel.append(document.createTextNode('iOS-Unterbrechungsstufe'),interruption);
         row.append(interruptionLabel);
-        const enabled=el('label','check'), active=el('input');active.type='checkbox';active.checked=rule.enabled;
-        active.addEventListener('change',()=>{rule.enabled=active.checked;});
-        enabled.append(active,document.createTextNode('Regel aktivieren'));row.append(enabled);
-        row.append(button('Regel löschen',()=>{draft.rules=draft.rules.filter(item=>item!==rule);this.render();}));
+        row.append(button('Regel löschen',()=>{
+          draft.rules=draft.rules.filter(rule=>rule.event!==ruleEvent);
+          this.render();
+        }));
         this.view.append(row);
       }
+
+      const nextEvent=events.find(([id])=>!draft.rules.some(rule=>rule.event===id)&&
+        (id==='panel'?Boolean(config.alarm_panel):devices.size>0));
+      const addRule=button('Neue Benachrichtigungsregel',()=>{
+        if(!nextEvent)return;
+        const [id]=nextEvent;
+        const source=id==='panel'?config.alarm_panel:devices.values().next().value;
+        if(!source)return;
+        draft.rules.push({id:crypto.randomUUID(),event:id,source,enabled:false,ios_interruption_level:'inherit'});
+        this.render();
+      });
+      addRule.disabled=!nextEvent;
       const save=button('Benachrichtigungen speichern',()=>void this.save());
       save.disabled=this.saving||!this.revision||changed;
-      this.view.append(button('Neue Benachrichtigungsregel',()=>{
-        const first=devices.values().next().value;
-        const panel=config.alarm_panel;
-        if(!first&&!panel)return;
-        draft.rules.push({id:crypto.randomUUID(),event:first?'smoke':'panel',source:first||panel!,enabled:false,ios_interruption_level:'inherit'});
-        this.render();
-      }),save,button('Konfiguration neu laden',()=>this.reload()));
+      this.view.append(addRule,save,button('Konfiguration neu laden',()=>this.reload()));
       if(this.saving) this.view.append(el('p','hint','Speichern …'));
     }
   }

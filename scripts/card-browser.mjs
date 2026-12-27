@@ -465,7 +465,7 @@ async function testRelayUi(page) {
   });
   assert.ok(result.disabledByDefault&&result.noWriteBeforeSave&&result.linked&&result.stale&&result.isolated&&result.hidden);
   assert.match(result.confirm,/Quelle meldet bereits Alarm/);
-  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.7 · Backend 0\.1\.0/);
+  assert.match(result.dashboard,/Betriebsbereit.*Karte 0\.1\.8 · Backend 0\.1\.0/);
   assert.match(result.report,/Teilweise fehlgeschlagen/);
 
   await mount(page,1);
@@ -487,6 +487,123 @@ async function testRelayUi(page) {
   assert.equal(compatibility.calls,0);
 }
 
+async function testNotificationEditor(page) {
+  await page.viewport(390,844);
+  await mount(page,4);
+  const result=await page.evaluate(async()=>{
+    const {config,hass}=window.demo.current;
+    const makeSource=device=>({
+      device:hass.entities[device.entities.smoke].device_id,
+      smoke:device.entities.smoke,
+      siren:device.entities.siren_state,
+      alarm:device.entities.alarm
+    });
+    const first=config.devices[0], second=config.devices[1];
+    const firstSource=makeSource(first), secondSource=makeSource(second);
+    const snapshot={
+      revision:'notification-editor-demo',
+      status:'active',
+      config:{enabled:true,rules:[
+        {id:'pre-first',event:'pre_alarm',source:firstSource,enabled:true,ios_interruption_level:'active'},
+        {id:'fire-first',event:'fire',source:firstSource,enabled:true,ios_interruption_level:'critical'}
+      ]}
+    };
+    hass.user={is_admin:true};
+    hass.connection={connected:true,async subscribeMessage(receive,request){
+      if(request.type!=='rauchmelder_backend/notifications/subscribe'||request.api!==1)
+        throw {code:'unknown_command'};
+      receive(structuredClone(snapshot));
+      return ()=>{};
+    }};
+    let saveRequest;
+    hass.callWS=async request=>{
+      if(request.type==='config/entity_registry/list')
+        return Object.entries(hass.entities).map(([entity_id,entry])=>({...entry,entity_id}));
+      if(request.type==='rauchmelder_backend/notifications/save') {
+        saveRequest=structuredClone(request);
+        return {revision:'notification-editor-saved',status:'active',config:structuredClone(request.config)};
+      }
+      throw {code:'unknown_command'};
+    };
+    const editor=document.createElement('rauchmelder-card-editor');
+    editor.setConfig(config);
+    document.body.append(editor);
+    editor.hass=hass;
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const view=editor.notificationsEditor?.view;
+    if(!view) throw Error('HA notification editor did not mount');
+    const groupForEvent=event=>[...view.querySelectorAll('fieldset')]
+      .find(fieldset=>fieldset.querySelector('select')?.value===event);
+    const sourceCheckbox=(fieldset,name)=>[...fieldset.querySelectorAll('label.check')]
+      .find(label=>label.textContent.trim()===name)?.querySelector('input[type=checkbox]');
+    const preAlarmFirst=sourceCheckbox(groupForEvent('pre_alarm'),first.name);
+    const fireFirst=sourceCheckbox(groupForEvent('fire'),first.name);
+    const addRuleButton=[...view.querySelectorAll('button')]
+      .find(button=>button.textContent==='Neue Benachrichtigungsregel');
+    addRuleButton.click();
+    let smokeGroup=groupForEvent('smoke');
+    const smokeFirst=sourceCheckbox(smokeGroup,first.name);
+    const smokeSecond=sourceCheckbox(smokeGroup,second.name);
+    const smokeFirstSelected=smokeFirst.checked;
+    const smokeSecondInitiallySelected=smokeSecond.checked;
+    smokeSecond.click();
+    smokeGroup=groupForEvent('smoke');
+    const enableRule=[...smokeGroup.querySelectorAll('label.check')]
+      .find(label=>label.textContent.trim()==='Regel aktivieren')?.querySelector('input');
+    const smokeRuleInitiallyEnabled=enableRule.checked;
+    enableRule.click();
+    const beforeSave={
+      smokeFirst:smokeFirstSelected,
+      smokeSecond:sourceCheckbox(groupForEvent('smoke'),second.name).checked,
+      smokeSecondInitiallySelected,
+      smokeRuleInitiallyEnabled,
+      preAlarmFirst:sourceCheckbox(groupForEvent('pre_alarm'),first.name).checked,
+      fireFirst:sourceCheckbox(groupForEvent('fire'),first.name).checked,
+      groupEvents:[...view.querySelectorAll('fieldset')].map(fieldset=>fieldset.querySelector('select')?.value).sort()
+    };
+    const saveButton=[...view.querySelectorAll('button')].find(button=>button.textContent.includes('Benachrichtigungen speichern'));
+    saveButton.click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    editor.remove();
+    const rules=saveRequest?.config?.rules??[];
+    const enabledSmoke=rules.filter(rule=>rule.event==='smoke'&&rule.enabled);
+    const enabledSecondEvents=rules.filter(rule=>rule.source.device===secondSource.device&&rule.enabled);
+    const enabledFirstEvents=rules.filter(rule=>rule.source.device===firstSource.device&&rule.enabled);
+    const firstPre=rules.find(rule=>rule.event==='pre_alarm'&&rule.source.device===firstSource.device);
+    const firstFire=rules.find(rule=>rule.event==='fire'&&rule.source.device===firstSource.device);
+    const smokeFirstRule=rules.find(rule=>rule.event==='smoke'&&rule.source.device===firstSource.device);
+    const smokeSecondRule=rules.find(rule=>rule.event==='smoke'&&rule.source.device===secondSource.device);
+    return {
+      beforeSave,
+      sourceIds:[firstSource.device,secondSource.device].sort(),
+      smokeSources:enabledSmoke.map(rule=>rule.source.device).sort(),
+      secondEnabledEvents:enabledSecondEvents.map(rule=>rule.event).sort(),
+      firstEnabledEvents:enabledFirstEvents.map(rule=>rule.event).sort(),
+      preservedFirstPriorities:[firstPre?.ios_interruption_level,firstFire?.ios_interruption_level],
+      newSmokePriorities:[smokeFirstRule?.ios_interruption_level,smokeSecondRule?.ios_interruption_level],
+      saveType:saveRequest?.type
+    };
+  });
+  assert.equal(result.beforeSave.smokeFirst,true,'The newly created smoke rule must have its initial source checked');
+  assert.equal(result.beforeSave.smokeSecondInitiallySelected,false,'An additional source starts unchecked');
+  assert.equal(result.beforeSave.smokeRuleInitiallyEnabled,false,'A newly created rule starts disabled as before');
+  assert.equal(result.beforeSave.smokeSecond,true,'The second source can be selected independently by checkbox');
+  assert.equal(result.beforeSave.preAlarmFirst,true,'The existing pre-alarm source must remain selected');
+  assert.equal(result.beforeSave.fireFirst,true,'The existing fire-alarm source must remain selected');
+  assert.deepEqual(result.beforeSave.groupEvents,['fire','pre_alarm','smoke'],
+    'Each created rule must keep its own selected event');
+  assert.deepEqual(result.smokeSources,result.sourceIds,
+    'One smoke rule must save one backend source rule for each selected detector');
+  assert.deepEqual(result.secondEnabledEvents,['smoke'],
+    'Selecting two smoke sources must not create pre-alarm or fire rules for the second source');
+  assert.deepEqual(result.firstEnabledEvents,['fire','pre_alarm','smoke'],
+    'Existing event rules must remain separate when a new smoke rule is created');
+  assert.deepEqual(result.preservedFirstPriorities,['active','critical'],
+    'Existing per-event interruption levels must not be overwritten');
+  assert.deepEqual(result.newSmokePriorities,['inherit','inherit'],
+    'Additional sources inherit the priority of their own event rule');
+  assert.equal(result.saveType,'rauchmelder_backend/notifications/save');
+}
 async function testNotificationDashboard(page) {
   await page.viewport(390,844);
   await mount(page,1,{show_relay:false,show_notifications:true});
@@ -1755,6 +1872,7 @@ export async function testCard(page) {
   await testAirPurity(page);
   await testRelayUi(page);
   await testNotificationDashboard(page);
+  await testNotificationEditor(page);
   await testSirenQueryAndReset(page);
   await testBatteryAndSirenReports(page);
   await testActions(page);
