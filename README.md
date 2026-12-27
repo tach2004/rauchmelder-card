@@ -51,14 +51,14 @@ Erkannte manuelle Sirenentests werden von der Vernetzung nicht weitergeleitet. A
 Die Benachrichtigungen sind ein eigenständiger Backend-Bereich und benötigen **keine aktive Alarmvernetzung**. Ihre Regeln, ihr Hauptschalter, die Speicherung und der Ereignisverlauf sind von der Weiterleitung getrennt. Eine Rauchbenachrichtigung kann daher auch dann ausgelöst werden, wenn keine Rauch-Weiterleitungsregel existiert.
 
 1. Installiere und lade das Rauchmelder-Backend wie oben beschrieben.
-2. Öffne den Karteneditor und den Bereich **HA-Benachrichtigungen**. Aktiviere den installationsweiten Hauptschalter, lege Regeln für Quellmelder und Ereignisse an und speichere sie. Jede neue Regel ist zunächst deaktiviert.
+2. Öffne den Karteneditor und den Bereich **HA-Benachrichtigungen**. Aktiviere den installationsweiten Hauptschalter und lege über **Neue Benachrichtigungsregel** für jedes gewünschte Ereignis eine eigene Regel an. Wähle das Ereignis aus und hake in der Regelliste die Quellmelder an, auf die es reagieren soll. Rauch, Feueralarmsirene, Voralarm, Einbruchalarm und Alarmanlage sind getrennte Ereignisse. Eine Regel kann mehrere Quellmelder enthalten; die Alarmanlage wird als eigene Quelle ausgewählt. Aktiviere die Regel und speichere anschließend.
 3. Importiere `blueprints/automation/rauchmelder_backend/rauchmelder_ha_benachrichtigungen.yaml` in Home Assistant unter **Einstellungen → Automatisierungen & Szenen → Blueprints** und erstelle daraus eine Automation.
 4. Wähle im Blueprint entweder eine **Notify-Entität** (für normale Nachrichten) oder den **klassischen Mobile-App-Dienst**. Wenn beides eingetragen ist, hat die Notify-Entität Vorrang. Bestehende Automationen mit dem bisherigen Texteingabefeld `notify_service` bleiben kompatibel.
 5. Lege einen **Titel** fest. Die Überschrift erhält automatisch ein passendes Ereignis-Icon. Die Nachricht wird übersichtlich in Quelle und Alarmdetails gegliedert. Für Voralarm und Feueralarm wird zusätzlich der aktuelle Zustand der Rauch-Erkennung angezeigt; bei Einbruchalarm entfällt diese Zeile.
 
 Eine einzige Automation aus dem Blueprint genügt für alle Benachrichtigungsregeln. Sie hört auf die vom Backend erzeugten Ereignisse; du musst keine Automation pro Melder oder Alarmereignis anlegen. Das Dashboard ordnet Regeln keiner bestimmten Automation zu.
 
-Die **iOS-Unterbrechungsstufe wird pro Benachrichtigungsregel** im Dashboard gewählt. „Blueprint-Einstellung übernehmen“ ist der Standard und verwendet die Stufe aus dem Blueprint als Rückfallwert. Alternativ kann jede Regel ausdrücklich eine der folgenden Stufen erhalten:
+Die **iOS-Unterbrechungsstufe wird pro Regel** gewählt und gilt für alle darin ausgewählten Quellmelder. Da jedes Ereignis eine eigene Regel erhält, bleiben Rauch, Feueralarmsirene, Voralarm, Einbruchalarm und Alarmanlage unabhängig konfigurierbar. Bestehende unterschiedliche Stufen innerhalb einer zusammengefassten Ereignisregel werden angezeigt und bleiben erhalten, bis eine gemeinsame Stufe gewählt wird. „Blueprint-Einstellung übernehmen“ ist der Standard und verwendet die Stufe aus dem Blueprint als Rückfallwert. Alternativ kann jede Regel ausdrücklich eine der folgenden Stufen erhalten:
 
 - **Standard:** normale Zustellung; es wird kein zusätzliches iOS-Unterbrechungsfeld gesetzt.
 - **Passiv:** ohne aktive Unterbrechung.
